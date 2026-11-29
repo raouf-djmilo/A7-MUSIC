@@ -4,7 +4,7 @@
     "slug": "myapp",
     "version": "1.6.5",
     "runtimeVersion": "1.6.5",
-    "orientation": "portrait",
+    "orientation": "default",
     "updates": {
       "enabled": true,
       "url": "https://raouf-djmilo.github.io/A7-MUSIC/ota/ios/1.6.5/manifest.json",

@@ -15,6 +15,14 @@ export const APPLE_BAR_METRICS = {
   labelSize: 11,
 };
 
+export const APPLE_HEADER_METRICS = {
+  horizontalPadding: 18,
+  topPaddingExtra: 6,
+  bottomPadding: 10,
+  titleSize: 32,
+  avatarSize: 38,
+};
+
 export const APPLE_LIQUID_COLORS = {
   dark: {
     /** شريط زجاجي سبجي عميق بنفاذية ضوئية متدرجة */
@@ -26,6 +34,11 @@ export const APPLE_LIQUID_COLORS = {
     bubbleBg: 'rgba(255, 255, 255, 0.12)',
     bubbleBorder: 'rgba(255, 255, 255, 0.18)',
 
+    /** سطح البطاقات والأزرار الزجاجية الموحدة */
+    glassSurface: 'rgba(18, 22, 30, 0.48)',
+    glassBorder: 'rgba(255, 255, 255, 0.14)',
+    glassSpecularTop: 'rgba(255, 255, 255, 0.34)',
+
     activeTint: '#FFFFFF',
     inactiveTint: 'rgba(255, 255, 255, 0.42)',
   },
@@ -36,6 +49,10 @@ export const APPLE_LIQUID_COLORS = {
 
     bubbleBg: '#FFFFFF',
     bubbleBorder: 'rgba(0, 0, 0, 0.06)',
+
+    glassSurface: 'rgba(255, 255, 255, 0.68)',
+    glassBorder: 'rgba(15, 23, 42, 0.08)',
+    glassSpecularTop: 'rgba(255, 255, 255, 0.95)',
 
     activeTint: '#000000',
     inactiveTint: 'rgba(60, 60, 67, 0.50)',

@@ -3,7 +3,6 @@ import {
   View,
   Text,
   StyleSheet,
-  Dimensions,
   Modal,
   TouchableOpacity,
   PanResponder,
@@ -11,12 +10,11 @@ import {
   Keyboard,
   Platform,
   KeyboardAvoidingView,
+  useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
-
-const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 export interface DynamicBottomSheetRef {
   expand: () => void;
@@ -46,11 +44,12 @@ export const DynamicBottomSheet = React.forwardRef<DynamicBottomSheetRef, Dynami
   ref
 ) => {
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
 
   // translateY: lower value = higher on screen
-  const MIN_TRANSLATE_Y = SCREEN_HEIGHT * (1 - expandedSnap); // ~5% from top
-  const MAX_TRANSLATE_Y = SCREEN_HEIGHT * (1 - initialSnap); // ~45% from top
-  const CLOSED_TRANSLATE_Y = SCREEN_HEIGHT;
+  const MIN_TRANSLATE_Y = windowHeight * (1 - expandedSnap); // ~5% from top
+  const MAX_TRANSLATE_Y = windowHeight * (1 - initialSnap); // ~45% from top
+  const CLOSED_TRANSLATE_Y = windowHeight;
 
   const translateY = useRef(new Animated.Value(CLOSED_TRANSLATE_Y)).current;
   const lastTranslateY = useRef(MAX_TRANSLATE_Y);
@@ -126,7 +125,7 @@ export const DynamicBottomSheet = React.forwardRef<DynamicBottomSheetRef, Dynami
       onPanResponderRelease: (_, g) => {
         const current = (translateY as any)._value;
         const midThreshold = MIN_TRANSLATE_Y + (MAX_TRANSLATE_Y - MIN_TRANSLATE_Y) * 0.4;
-        const closeThreshold = MAX_TRANSLATE_Y + (SCREEN_HEIGHT - MAX_TRANSLATE_Y) * 0.35;
+        const closeThreshold = MAX_TRANSLATE_Y + (windowHeight - MAX_TRANSLATE_Y) * 0.35;
 
         if (g.vy < -0.6 || current < midThreshold) {
           animateTo(MIN_TRANSLATE_Y);
@@ -151,6 +150,7 @@ export const DynamicBottomSheet = React.forwardRef<DynamicBottomSheetRef, Dynami
       visible={isVisible}
       transparent
       animationType="none"
+      supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
       onRequestClose={() => { Keyboard.dismiss(); onClose(); }}
     >
       <View style={styles.overlay}>
@@ -161,7 +161,7 @@ export const DynamicBottomSheet = React.forwardRef<DynamicBottomSheetRef, Dynami
           onPress={() => { Keyboard.dismiss(); onClose(); }}
         />
 
-        <Animated.View style={[styles.sheetContainer, { transform: [{ translateY }] }]}>
+        <Animated.View style={[styles.sheetContainer, { height: windowHeight, transform: [{ translateY }] }]}>
           {/* Drag Handle Zone */}
           <View {...panResponder.panHandlers} style={styles.handleZone}>
             <View style={styles.handle} />
@@ -200,8 +200,6 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
     width: '100%',
-    // Full screen height so the sheet always has room for content
-    height: SCREEN_HEIGHT,
     position: 'absolute',
     bottom: 0,
   },

@@ -1,7 +1,6 @@
 import React, { useMemo } from 'react';
 import { View, StyleSheet, Platform } from 'react-native';
 import { Image } from 'expo-image';
-import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import type { Track } from '../../../store/useAudioStore';
 import { getUniversalStudioArtworkSource } from '../../../utils/artworkHelper';
@@ -13,7 +12,8 @@ interface HomeAmbientCanvasProps {
 }
 
 /**
- * Full-bleed atmospheric background reflecting the focused Home disc card artwork.
+ * Full-bleed 120fps atmospheric background reflecting the active Home card artwork.
+ * Uses pure pre-blurred cover diffusion + calibrated gradient (zero live BlurView rotation lag).
  */
 export const HomeAmbientCanvas: React.FC<HomeAmbientCanvasProps> = React.memo(({ track, isDark }) => {
   const ambientArtworkSources = useMemo(() => {
@@ -35,7 +35,7 @@ export const HomeAmbientCanvas: React.FC<HomeAmbientCanvasProps> = React.memo(({
       <View
         style={[
           StyleSheet.absoluteFill,
-          { backgroundColor: isDark ? (homeTint.bottom || '#080A10') : '#F4F3EE' },
+          { backgroundColor: isDark ? (homeTint.bottom || '#0A0C12') : '#F4F3EE' },
         ]}
       />
 
@@ -45,43 +45,35 @@ export const HomeAmbientCanvas: React.FC<HomeAmbientCanvasProps> = React.memo(({
           style={[
             StyleSheet.absoluteFill,
             {
-              transform: [{ scale: 1.5 }],
-              opacity: isDark ? 0.78 : 0.58,
+              transform: [{ scale: 1.85 }],
+              opacity: isDark ? 0.85 : 0.62,
             },
           ]}
           contentFit="cover"
-          blurRadius={Platform.OS === 'ios' ? 60 : 38}
+          blurRadius={Platform.OS === 'ios' ? 64 : 36}
           priority="high"
           cachePolicy="memory-disk"
-          transition={450}
+          transition={120}
         />
       )}
-
-      <BlurView
-        intensity={Platform.OS === 'ios' ? 45 : 30}
-        tint={isDark ? 'dark' : 'light'}
-        style={StyleSheet.absoluteFill}
-      />
 
       <LinearGradient
         colors={
           isDark
             ? [
-                'rgba(8, 10, 16, 0.58)',
-                'rgba(8, 10, 16, 0.10)',
-                'rgba(8, 10, 16, 0.00)',
-                'rgba(8, 10, 16, 0.45)',
-                'rgba(8, 10, 16, 0.92)',
+                'rgba(8, 10, 14, 0.36)',
+                'rgba(8, 10, 14, 0.14)',
+                'rgba(8, 10, 14, 0.22)',
+                'rgba(8, 10, 14, 0.56)',
               ]
             : [
                 'rgba(255, 255, 255, 0.68)',
-                'rgba(255, 255, 255, 0.14)',
-                'rgba(255, 255, 255, 0.00)',
-                'rgba(244, 243, 238, 0.52)',
-                'rgba(244, 243, 238, 0.94)',
+                'rgba(255, 255, 255, 0.30)',
+                'rgba(244, 243, 238, 0.45)',
+                'rgba(244, 243, 238, 0.82)',
               ]
         }
-        locations={[0, 0.18, 0.38, 0.68, 1]}
+        locations={[0, 0.25, 0.62, 1]}
         start={{ x: 0.5, y: 0 }}
         end={{ x: 0.5, y: 1 }}
         style={StyleSheet.absoluteFill}

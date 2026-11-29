@@ -37,6 +37,10 @@ import {
   type DownloadMediaMode,
 } from '../services/downloadService';
 import { nativeAudioService } from '../services/nativeAudioService';
+import {
+  isNativeSystemAudioAvailable,
+  setSystemVolumeAsync,
+} from '../services/systemAudioService';
 import { useNetworkStore } from '../services/networkService';
 import { fetchContextAwareNextBatch } from '../services/infiniteRecommendationEngine';
 
@@ -144,6 +148,9 @@ export interface AudioState {
   // Background Audio and Lock Screen Settings
   backgroundAudioEnabled: boolean;
   setBackgroundAudioEnabled: (enabled: boolean) => void;
+  appVolume: number;
+  setAppVolume: (volume: number) => void;
+  syncSystemVolumeFromHardware: (volume: number) => void;
   isUserPauseAction: boolean;
   setIsUserPauseAction: (isUser: boolean) => void;
   pauseTrack: () => void;
@@ -153,6 +160,7 @@ export interface AudioState {
   setActiveUserId: (userId: string | null) => void;
   fetchInitialLikes: (userId: string) => Promise<void>;
   loadHistory: () => Promise<void>;
+  clearHistory: () => void;
   getUserTopVibe: () => { vibeName: string; query: string };
   playTrack: (
     track: Track,
@@ -247,7 +255,9 @@ async function startNativeEnginePlayback(
       }
 
       await TrackPlayer.setRepeatMode(TrackPlayerRepeatMode.Off);
-      await TrackPlayer.setVolume(1.0);
+      await TrackPlayer.setVolume(
+        isNativeSystemAudioAvailable() ? 1.0 : useAudioStore.getState().appVolume
+      );
       if (startPosSec > 0.5) {
         await TrackPlayer.seekTo(startPosSec);
       }
@@ -362,6 +372,32 @@ export const useAudioStore = create<AudioState>((set, get) => ({
       pauseSilentBackgroundKeepAlive();
     } else if (get().isPlaying && get().activeEngine === 'youtube') {
       startSilentBackgroundKeepAlive().catch(() => { });
+    }
+  },
+  appVolume: 1.0,
+  syncSystemVolumeFromHardware: (volume: number) => {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 1));
+    if (Math.abs(get().appVolume - clamped) > 0.004) {
+      set({ appVolume: clamped });
+    }
+  },
+  setAppVolume: (volume: number) => {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 1));
+    set({ appVolume: clamped });
+    if (isNativeSystemAudioAvailable()) {
+      setSystemVolumeAsync(clamped).catch(() => {});
+      nativeAudioService.setVolume(1.0);
+      getActivePlayerBridge()?.setVolume?.(100);
+      if (NativeModules.TrackPlayerModule) {
+        TrackPlayer.setVolume(1.0).catch(() => {});
+      }
+      return;
+    }
+    nativeAudioService.setVolume(clamped);
+    const bridge = getActivePlayerBridge();
+    bridge?.setVolume?.(Math.round(clamped * 100));
+    if (NativeModules.TrackPlayerModule) {
+      TrackPlayer.setVolume(clamped).catch(() => {});
     }
   },
   isUserPauseAction: false,
@@ -565,6 +601,11 @@ export const useAudioStore = create<AudioState>((set, get) => ({
     } catch (e) {
       console.warn('[AudioStore] Load history error:', e);
     }
+  },
+
+  clearHistory: () => {
+    set({ history: [] });
+    AsyncStorage.removeItem('@nouble_music_history').catch(() => {});
   },
 
   getUserTopVibe: () => {
@@ -1377,7 +1418,9 @@ export const useAudioStore = create<AudioState>((set, get) => ({
               return;
             }
           } else {
-            await TrackPlayer.setVolume(1.0);
+            await TrackPlayer.setVolume(
+              isNativeSystemAudioAvailable() ? 1.0 : get().appVolume
+            );
             await TrackPlayer.play();
           }
         } catch {

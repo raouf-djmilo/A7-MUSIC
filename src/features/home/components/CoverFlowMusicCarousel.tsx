@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import {
   View,
   StyleSheet,
-  Dimensions,
 } from 'react-native';
 import { GestureDetector, Gesture } from 'react-native-gesture-handler';
 import {
@@ -15,16 +14,12 @@ import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
 
 import { useAudioStore } from '../../../store/useAudioStore';
+import { APPLE_HEADER_METRICS } from '../../../theme/AppleLiquidTokens';
+import { useDynamicOrientationMotion } from '../../../hooks/useDynamicOrientationMotion';
 import type { CoverFlowMusicCarouselProps } from '../types/home.types';
 import { wrapCircularIndex } from '../utils/homeTrackUtils';
 import { getUniversalStudioArtworkSource } from '../../../utils/artworkHelper';
-import {
-  LiquidGlassDiscCard,
-  HERO_CARD_HEIGHT,
-  HERO_CARD_SPACING,
-} from './LiquidGlassDiscCard';
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+import { LiquidGlassDiscCard } from './LiquidGlassDiscCard';
 
 // Fast, crisp Apple spring (high stiffness, light mass -> zero sluggish tail)
 const CAROUSEL_SPRING = {
@@ -33,10 +28,9 @@ const CAROUSEL_SPRING = {
   mass: 0.55,
 };
 
-// 5-slot persistent pool (Left-2, Left-1, Center, Right+1, Right+2) minimizes GPU draw cost
+// Persistent 5-slot pool across both Portrait & Landscape (zero unmount glitches on rotation)
 const SLOT_OFFSETS = [-2, -1, 0, 1, 2];
 const SLOT_POOL_SIZE = SLOT_OFFSETS.length;
-const DRAG_UNIT_PX = Math.round(HERO_CARD_SPACING * 0.85);
 // Trigger background prefetch 8 cards before the end so forward discovery never runs dry or loops
 const PREFETCH_AHEAD_THRESHOLD = 8;
 
@@ -47,10 +41,9 @@ const clampIndex = (idx: number, length: number): number => {
 };
 
 /**
- * 120fps Apple Liquid Glass timeline-radio cover-flow carousel.
- * - Bounded-left history: swipe left anytime to revisit previously heard cards.
- * - Infinite-right discovery: proactively prefetches new smart recommendations 8 cards ahead,
- *   never looping back to index 0 when reaching the end.
+ * 120fps Apple Liquid Glass timeline-radio swipe carousel.
+ * - Portrait: Single centered Apple Music-sized full-bleed cover card.
+ * - Landscape: Book-page / CD-stack Circular Vinyl Disc cover-flow carousel.
  */
 export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = React.memo(({
   tracks,
@@ -58,9 +51,46 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
   onActiveCardChange,
   onLoadMore,
 }) => {
+  const {
+    width: windowWidth,
+    height: windowHeight,
+    isLandscape,
+    safeInsets,
+  } = useDynamicOrientationMotion();
+
   const currentTrack = useAudioStore((s) => s.currentTrack);
+  const isMiniPlayerSuppressed = useAudioStore((s) => s.isMiniPlayerSuppressed);
   const playTrack = useAudioStore((s) => s.playTrack);
   const setPlayerModalVisible = useAudioStore((s) => s.setPlayerModalVisible);
+
+  const hasMiniPlayer = Boolean(currentTrack && !isMiniPlayerSuppressed);
+
+  const { cardWidth, cardHeight, cardSpacing, dragUnitPx } = useMemo(() => {
+    if (isLandscape) {
+      const topReserved = Math.max(safeInsets.top, 8) + 38;
+      const bottomReserved = (hasMiniPlayer ? 112 : 66) + Math.max(safeInsets.bottom - 14, 0);
+      const stageAvailableH = Math.max(145, windowHeight - topReserved - bottomReserved);
+      const squareSize = Math.max(138, Math.min(Math.round(stageAvailableH - 12), 214));
+      const spacing = Math.round(squareSize * 0.72);
+      return {
+        cardWidth: squareSize,
+        cardHeight: squareSize,
+        cardSpacing: spacing,
+        dragUnitPx: Math.max(60, Math.round(spacing * 0.85)),
+      };
+    }
+
+    const w = Math.min(windowWidth - APPLE_HEADER_METRICS.horizontalPadding * 2, 420);
+    const maxViewportHeight = Math.max(280, windowHeight - safeInsets.top - 220);
+    const h = Math.min(Math.round(w * 1.18), maxViewportHeight);
+    const spacing = w + 24;
+    return {
+      cardWidth: w,
+      cardHeight: h,
+      cardSpacing: spacing,
+      dragUnitPx: Math.round(spacing * 0.75),
+    };
+  }, [isLandscape, windowWidth, windowHeight, safeInsets.top, safeInsets.bottom, hasMiniPlayer]);
 
   const numTracks = tracks.length;
 
@@ -73,7 +103,12 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
   const virtualIndex = useSharedValue(initialIndex);
   const dragStartVirtual = useSharedValue(initialIndex);
   const didSettleInEnd = useSharedValue(false);
+  const isLandscapeSV = useSharedValue(isLandscape ? 1 : 0);
   const [settledIndex, setSettledIndex] = useState(initialIndex);
+
+  useEffect(() => {
+    isLandscapeSV.value = isLandscape ? 1 : 0;
+  }, [isLandscape, isLandscapeSV]);
 
   const settledIndexRef = useRef(initialIndex);
   const lastSelfSelectedIdRef = useRef<string | null>(null);
@@ -91,12 +126,10 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
 
       lastSelfSelectedIdRef.current = targetTrack.videoId || null;
 
-      // Proactive lookahead prefetch so forward swipes always have fresh smart cards ready
       if (numTracks > 1 && clampedIdx >= numTracks - PREFETCH_AHEAD_THRESHOLD && onLoadMore) {
         onLoadMore();
       }
 
-      // Pre-warm artwork for the next 3 cards ahead so rapid swipes never flash empty covers
       for (let ahead = 1; ahead <= 3; ahead++) {
         const nextTrack = tracks[clampedIdx + ahead];
         if (nextTrack?.thumbnail) {
@@ -115,7 +148,6 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
 
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
-      // Direct Home Tab rule: any card landing in center plays immediately without delay
       onActiveCardChange?.(targetTrack);
       const latestState = useAudioStore.getState();
       const isAlreadyPlayingThis =
@@ -135,14 +167,12 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
     handleSettleRef.current(targetInt);
   }, []);
 
-  // Ensure initial prefetch if queue starts short
   useEffect(() => {
     if (numTracks > 0 && settledIndexRef.current >= numTracks - PREFETCH_AHEAD_THRESHOLD && onLoadMore) {
       onLoadMore();
     }
   }, [numTracks, onLoadMore]);
 
-  // Sync smoothly to exact history/queue index when track changes externally (MusicTab / MiniPlayer / Next)
   useEffect(() => {
     if (!currentTrack?.videoId || numTracks === 0) return;
     if (lastSelfSelectedIdRef.current === currentTrack.videoId) {
@@ -170,9 +200,8 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
       .onUpdate((e) => {
         'worklet';
         if (numTracks <= 1) return;
-        const raw = dragStartVirtual.value - e.translationX / DRAG_UNIT_PX;
+        const raw = dragStartVirtual.value - e.translationX / dragUnitPx;
         const maxIdx = numTracks - 1;
-        // Soft Apple rubber-band resistance at index 0 (start of history) and current buffer tip
         if (raw < 0) {
           virtualIndex.value = raw * 0.28;
         } else if (raw > maxIdx) {
@@ -190,8 +219,9 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
         }
 
         const startInt = clampIndex(Math.round(dragStartVirtual.value), numTracks);
-        const rawProjected = virtualIndex.value - (e.velocityX / DRAG_UNIT_PX) * 0.12;
-        const delta = Math.max(-2, Math.min(2, Math.round(rawProjected - startInt)));
+        const rawProjected = virtualIndex.value - (e.velocityX / dragUnitPx) * 0.12;
+        const maxDelta = isLandscapeSV.value > 0.5 ? 3 : 2;
+        const delta = Math.max(-maxDelta, Math.min(maxDelta, Math.round(rawProjected - startInt)));
         let targetInt = clampIndex(startInt + delta, numTracks);
 
         if (targetInt === startInt) {
@@ -204,20 +234,19 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
 
         virtualIndex.value = withSpring(targetInt, {
           ...CAROUSEL_SPRING,
-          velocity: -e.velocityX / DRAG_UNIT_PX,
+          velocity: -e.velocityX / dragUnitPx,
         });
         runOnJS(onSettleFromWorklet)(targetInt);
       })
       .onFinalize(() => {
         'worklet';
-        // Recover cleanly if iOS ScrollView or a system gesture interrupted Pan before onEnd
         if (!didSettleInEnd.value && numTracks > 0) {
           const fallbackInt = clampIndex(Math.round(virtualIndex.value), numTracks);
           virtualIndex.value = withSpring(fallbackInt, CAROUSEL_SPRING);
           runOnJS(onSettleFromWorklet)(fallbackInt);
         }
       });
-  }, [numTracks, onSettleFromWorklet, virtualIndex, dragStartVirtual, didSettleInEnd]);
+  }, [numTracks, dragUnitPx, onSettleFromWorklet, virtualIndex, dragStartVirtual, didSettleInEnd, isLandscapeSV]);
 
   const handleCardTap = useCallback(
     (targetVirtualPos: number) => {
@@ -245,7 +274,6 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
     [currentTrack?.videoId, handleSettle, numTracks, playTrack, setPlayerModalVisible, tracks, virtualIndex]
   );
 
-  // Persistent 5-slot pool along the timeline (never wraps past 0 or past numTracks-1)
   const pooledCards = useMemo(() => {
     if (numTracks === 0) return [];
     if (numTracks === 1) {
@@ -254,6 +282,7 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
         cardVirtualPos: 0,
         track: tracks[0],
         isCenter: true,
+        isNearCenter: true,
       }];
     }
 
@@ -266,6 +295,7 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
         cardVirtualPos,
         track: tracks[cardVirtualPos],
         isCenter: offset === 0,
+        isNearCenter: Math.abs(offset) <= 1,
       };
     }).filter((item): item is NonNullable<typeof item> => Boolean(item && item.track));
 
@@ -278,7 +308,12 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
   return (
     <View style={styles.rootWrapper}>
       <GestureDetector gesture={panGesture}>
-        <View style={styles.carouselContainer}>
+        <View
+          style={[
+            styles.carouselContainer,
+            { width: windowWidth, height: cardHeight + (isLandscape ? 12 : 16) },
+          ]}
+        >
           {pooledCards.map((item) => (
             <LiquidGlassDiscCard
               key={item.poolKey}
@@ -286,6 +321,12 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
               cardVirtualPos={item.cardVirtualPos}
               virtualIndex={virtualIndex}
               isCenter={item.isCenter}
+              isNearCenter={item.isNearCenter}
+              isLandscape={isLandscape}
+              cardWidth={cardWidth}
+              cardHeight={cardHeight}
+              cardSpacing={cardSpacing}
+              screenWidth={windowWidth}
               isPlayingThisTrack={false}
               onPress={handleCardTap}
             />
@@ -301,12 +342,8 @@ const styles = StyleSheet.create({
     width: '100%',
     alignItems: 'center',
     position: 'relative',
-    marginTop: 8,
-    marginBottom: 8,
   },
   carouselContainer: {
-    width: SCREEN_WIDTH,
-    height: HERO_CARD_HEIGHT + 34,
     justifyContent: 'center',
     alignItems: 'center',
     position: 'relative',

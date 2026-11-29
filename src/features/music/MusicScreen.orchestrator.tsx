@@ -13,11 +13,11 @@ import { useAuth } from '../../providers/AuthProvider';
 import { useAudioStore, Track } from '../../store/useAudioStore';
 import { useLanguageStore } from '../../store/useLanguageStore';
 import { useTheme } from '../../theme/ThemeContext';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useMiniPlayerBottomGap } from '../../hooks/useMiniPlayerBottomGap';
 import { useDockScrollTracker } from '../../utils/scrollDockTracker';
 import { ToastManager } from '../../components/InAppToast';
 import { LiquidGlassSurface } from '../../components/LiquidGlassSurface';
+import { LiquidTabHeader } from '../../components/LiquidTabHeader';
 import { DynamicHomeSections, musicDnaService } from '../../services/musicDnaService';
 import { promptForRegionAccessIfNeeded } from '../../services/regionService';
 import { useNetworkStore } from '../../services/networkService';
@@ -53,7 +53,6 @@ export const MusicScreenOrchestrator: React.FC<MusicScreenOrchestratorProps> = (
 }) => {
   const { user } = useAuth();
   const { theme, isDark } = useTheme();
-  const insets = useSafeAreaInsets();
   const miniPlayerBottomGap = useMiniPlayerBottomGap();
   const { onScroll: onDockScroll } = useDockScrollTracker();
 
@@ -218,22 +217,25 @@ export const MusicScreenOrchestrator: React.FC<MusicScreenOrchestratorProps> = (
   );
 
   return (
-    <ScrollView
-      style={styles.container}
-      contentContainerStyle={{ paddingTop: insets.top + 12 }}
-      showsVerticalScrollIndicator={false}
-      scrollEventThrottle={16}
-      onScroll={onDockScroll}
-      contentInsetAdjustmentBehavior="never"
-      removeClippedSubviews={true}
-      refreshControl={
-        <RefreshControl
-          refreshing={refreshing}
-          onRefresh={onRefresh}
-          tintColor="#0A84FF"
-        />
-      }
-    >
+    <View style={styles.container}>
+      <LiquidTabHeader title={isAr ? 'الموسيقى' : 'Music'} />
+
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={{ paddingTop: 2 }}
+        showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={onDockScroll}
+        contentInsetAdjustmentBehavior="never"
+        removeClippedSubviews={true}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor="#0A84FF"
+          />
+        }
+      >
       {/* ── Frame 0: Above-the-fold sections (0ms instant render directly into music) ── */}
       <MoodFilterBarSection
         activeFilter={activeFilter}
@@ -423,6 +425,7 @@ export const MusicScreenOrchestrator: React.FC<MusicScreenOrchestratorProps> = (
       {/* Safe bottom spacing for Mini Player & Tab Bar */}
       <View style={{ height: miniPlayerBottomGap }} />
     </ScrollView>
+    </View>
   );
 };
 

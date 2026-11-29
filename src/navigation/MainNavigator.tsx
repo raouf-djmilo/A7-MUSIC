@@ -27,7 +27,7 @@ import { isNativeLiquidTabsAvailable } from './navigationConfig';
 
 const Stack = createNativeStackNavigator();
 
-const TAB_ROUTES = ['DashboardTab', 'MusicTab', 'SearchTab', 'LibraryTab', 'ProfileTab'];
+const TAB_ROUTES = ['DashboardTab', 'MusicTab', 'LibraryTab', 'SearchTab'];
 
 // ======================================================
 // Fast Tab Viewport (display: 'none' + startTransition)
@@ -73,9 +73,8 @@ const TabNavigator = ({ route }: any) => {
     () => [
       { key: 'DashboardTab', component: DashboardScreen },
       { key: 'MusicTab', component: MusicScreen },
-      { key: 'SearchTab', component: MusicSearch },
       { key: 'LibraryTab', component: MusicLibrary },
-      { key: 'ProfileTab', component: ProfileScreen },
+      { key: 'SearchTab', component: MusicSearch },
     ],
     []
   );
@@ -136,9 +135,13 @@ export const MainNavigator = () => {
           <Stack.Screen name="LibraryTab">
             {(props) => <TabNavigator {...props} route={{ ...props.route, params: { screen: 'LibraryTab' } }} />}
           </Stack.Screen>
-          <Stack.Screen name="ProfileTab">
-            {(props) => <TabNavigator {...props} route={{ ...props.route, params: { screen: 'ProfileTab' } }} />}
-          </Stack.Screen>
+
+          {/* Profile Stack Screen (opened from top header avatar across tabs) */}
+          <Stack.Screen
+            name="Profile"
+            component={ProfileScreen}
+            options={{ headerShown: false, animation: 'slide_from_right', gestureEnabled: true }}
+          />
 
           {/* Dashboard Stack fallback */}
           <Stack.Screen

@@ -7,7 +7,6 @@ import {
   ScrollView,
   RefreshControl,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -15,10 +14,13 @@ import * as Haptics from 'expo-haptics';
 import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 import { ThemeTokens } from '../theme/types';
 import { useMiniPlayerBottomGap } from '../hooks/useMiniPlayerBottomGap';
+import { useDynamicOrientationMotion } from '../hooks/useDynamicOrientationMotion';
+import { RotationMotionContainer } from '../components/RotationMotionContainer';
 import { CoverFlowMusicCarousel } from '../features/home/components/CoverFlowMusicCarousel';
 import { HomeAmbientCanvas } from '../features/home/components/HomeAmbientCanvas';
 import { useHomeRadioQueue } from '../features/home/hooks/useHomeRadioQueue';
 import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
+import { LiquidTabHeader } from '../components/LiquidTabHeader';
 import { useNetworkStore } from '../services/networkService';
 import { useDownloadStore, downloadedTrackToQueueTrack } from '../services/downloadService';
 import { useAudioStore } from '../store/useAudioStore';
@@ -112,8 +114,8 @@ const createStyles = (theme: ThemeTokens) =>
 export const DashboardScreen: React.FC = () => {
   const { theme, isDark } = useTheme();
   const styles = useThemedStyles(createStyles);
-  const insets = useSafeAreaInsets();
   const navigation = useNavigation<any>();
+  const { isLandscape } = useDynamicOrientationMotion();
   const miniPlayerBottomGap = useMiniPlayerBottomGap();
   const isOnline = useNetworkStore((s) => s.isOnline);
   const downloadedTracks = useDownloadStore((s) => s.downloadedTracks);
@@ -153,102 +155,106 @@ export const DashboardScreen: React.FC = () => {
     <View style={styles.container}>
       <HomeAmbientCanvas track={homeAmbientTrack} isDark={isDark} />
 
-      <ScrollView
-        contentContainerStyle={[
-          styles.scrollContent,
-          {
-            flexGrow: 1,
-            justifyContent: 'center',
-            paddingTop: insets.top + 8,
-            paddingBottom: Math.max(miniPlayerBottomGap, 60),
-          },
-        ]}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={onRefresh}
-            tintColor={theme.textPrimary}
-          />
-        }
-      >
-        {!isOnline && tracks.length === 0 ? (
-          <View style={styles.offlineHeroWrap}>
-            <LiquidGlassSurface
-              glassStyle="regular"
-              isDark={isDark}
-              isInteractive={false}
-              borderRadius={26}
-              style={styles.offlineHeroCard}
-            >
-              <View style={styles.offlineHeroIconBox}>
-                <Ionicons name="cloud-offline-outline" size={28} color="#0A84FF" />
-              </View>
-              <Text style={styles.offlineHeroTitle}>
-                {isAr ? 'أنت في وضع الأوفلاين' : "You're Offline"}
-              </Text>
-              <Text style={styles.offlineHeroSub}>
-                {isAr
-                  ? 'لا توجد مقاطع محمّلة بعد. افتح المكتبة أو أعد الاتصال بالإنترنت لتشغيل الموسيقى.'
-                  : 'No downloaded tracks yet. Visit Downloads or reconnect to stream music.'}
-              </Text>
-              <TouchableOpacity
-                style={styles.offlineActionBtn}
-                activeOpacity={0.85}
-                onPress={handleOpenDownloads}
-              >
-                <Ionicons name="download-outline" size={18} color="#FFFFFF" />
-                <Text style={styles.offlineActionText}>
-                  {isAr ? 'فتح التحميلات' : 'Open Downloads'}
-                </Text>
-              </TouchableOpacity>
-            </LiquidGlassSurface>
-          </View>
-        ) : (
-          <>
-            <CoverFlowMusicCarousel
-              tracks={tracks}
-              onActiveCardChange={handleActiveCardChange}
-              onTrackSelect={handleSelectCarouselTrack}
-              onLoadMore={handleLoadMoreTracks}
+      <LiquidTabHeader title={isAr ? 'الرئيسية' : 'Home'} />
+
+      <RotationMotionContainer>
+        <ScrollView
+          style={{ flex: 1 }}
+          scrollEnabled={!isLandscape || tracks.length === 0}
+          contentContainerStyle={[
+            styles.scrollContent,
+            {
+              flexGrow: 1,
+              justifyContent: 'center',
+              paddingTop: isLandscape ? 0 : 4,
+              paddingBottom: isLandscape ? Math.max(miniPlayerBottomGap - 6, 12) : Math.max(miniPlayerBottomGap, 24),
+            },
+          ]}
+          showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              tintColor={theme.textPrimary}
             />
-
-            {!isOnline && (
-              <View style={styles.offlineQuickPillWrap}>
+          }
+        >
+          {!isOnline && tracks.length === 0 ? (
+            <View style={styles.offlineHeroWrap}>
+              <LiquidGlassSurface
+                glassStyle="regular"
+                isDark={isDark}
+                isInteractive={false}
+                borderRadius={26}
+                style={styles.offlineHeroCard}
+              >
+                <View style={styles.offlineHeroIconBox}>
+                  <Ionicons name="cloud-offline-outline" size={28} color="#0A84FF" />
+                </View>
+                <Text style={styles.offlineHeroTitle}>
+                  {isAr ? 'أنت في وضع الأوفلاين' : "You're Offline"}
+                </Text>
+                <Text style={styles.offlineHeroSub}>
+                  {isAr
+                    ? 'لا توجد مقاطع محمّلة بعد. افتح المكتبة أو أعد الاتصال بالإنترنت لتشغيل الموسيقى.'
+                    : 'No downloaded tracks yet. Visit Downloads or reconnect to stream music.'}
+                </Text>
                 <TouchableOpacity
+                  style={styles.offlineActionBtn}
                   activeOpacity={0.85}
-                  onPress={handlePlayOfflineAll}
+                  onPress={handleOpenDownloads}
                 >
-                  <LiquidGlassSurface
-                    glassStyle="regular"
-                    isDark={isDark}
-                    isInteractive
-                    borderRadius={20}
-                    style={styles.offlineQuickPill}
-                  >
-                    <Ionicons
-                      name={offlineQueue.length > 0 ? 'play-circle' : 'cloud-offline-outline'}
-                      size={16}
-                      color="#0A84FF"
-                    />
-                    <Text style={styles.offlineQuickText}>
-                      {offlineQueue.length > 0
-                        ? isAr
-                          ? `تشغيل المحمّل أوفلاين (${offlineQueue.length})`
-                          : `Play Downloaded Offline (${offlineQueue.length})`
-                        : isAr
-                          ? 'وضع الأوفلاين • تصفح التحميلات'
-                          : 'Offline Mode • Open Downloads'}
-                    </Text>
-                  </LiquidGlassSurface>
+                  <Ionicons name="download-outline" size={18} color="#FFFFFF" />
+                  <Text style={styles.offlineActionText}>
+                    {isAr ? 'فتح التحميلات' : 'Open Downloads'}
+                  </Text>
                 </TouchableOpacity>
-              </View>
-            )}
-          </>
-        )}
+              </LiquidGlassSurface>
+            </View>
+          ) : (
+            <>
+              <CoverFlowMusicCarousel
+                tracks={tracks}
+                onActiveCardChange={handleActiveCardChange}
+                onTrackSelect={handleSelectCarouselTrack}
+                onLoadMore={handleLoadMoreTracks}
+              />
 
-        <View style={{ height: miniPlayerBottomGap }} />
-      </ScrollView>
+              {!isOnline && (
+                <View style={styles.offlineQuickPillWrap}>
+                  <TouchableOpacity
+                    activeOpacity={0.85}
+                    onPress={handlePlayOfflineAll}
+                  >
+                    <LiquidGlassSurface
+                      glassStyle="regular"
+                      isDark={isDark}
+                      isInteractive
+                      borderRadius={20}
+                      style={styles.offlineQuickPill}
+                    >
+                      <Ionicons
+                        name={offlineQueue.length > 0 ? 'play-circle' : 'cloud-offline-outline'}
+                        size={16}
+                        color="#0A84FF"
+                      />
+                      <Text style={styles.offlineQuickText}>
+                        {offlineQueue.length > 0
+                          ? isAr
+                            ? `تشغيل المحمّل أوفلاين (${offlineQueue.length})`
+                            : `Play Downloaded Offline (${offlineQueue.length})`
+                          : isAr
+                            ? 'وضع الأوفلاين • تصفح التحميلات'
+                            : 'Offline Mode • Open Downloads'}
+                      </Text>
+                    </LiquidGlassSurface>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </>
+          )}
+        </ScrollView>
+      </RotationMotionContainer>
     </View>
   );
 };

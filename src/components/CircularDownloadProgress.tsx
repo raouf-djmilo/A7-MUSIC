@@ -4,7 +4,7 @@ import Svg, { Circle } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 
 export interface CircularDownloadProgressProps {
-  status: 'probing' | 'downloading' | 'completed';
+  status: 'probing' | 'downloading' | 'paused' | 'completed';
   progress?: number;
   size?: number;
   activeColor?: string;
@@ -117,6 +117,12 @@ export const CircularDownloadProgress: React.FC<CircularDownloadProgressProps> =
             borderRadius: 1.5,
             backgroundColor: activeColor,
           }}
+        />
+      ) : status === 'paused' ? (
+        <Ionicons
+          name="pause"
+          size={Math.max(9, Math.round(size * 0.44))}
+          color={activeColor}
         />
       ) : (
         <Ionicons

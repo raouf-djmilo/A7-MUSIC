@@ -4,7 +4,7 @@ import {
   Text,
   StyleSheet,
   Pressable,
-  Dimensions,
+  useWindowDimensions,
   Platform,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -27,8 +27,6 @@ import {
   APPLE_BAR_METRICS,
   APPLE_LIQUID_COLORS,
 } from '../theme/AppleLiquidTokens';
-
-const { width } = Dimensions.get('window');
 
 /**
  * ⚡ iOS Crisp Spring Physics Configuration (Rule 1 & 2)
@@ -70,20 +68,13 @@ const TAB_METAS: {
     outlineIcon: 'library-outline',
     filledIcon: 'library',
   },
-  ProfileTab: {
-    ar: 'حسابي',
-    en: 'Profile',
-    outlineIcon: 'person-outline',
-    filledIcon: 'person',
-  },
 };
 
 const DEFAULT_ROUTES = [
   { name: 'DashboardTab', key: 'DashboardTab' },
   { name: 'MusicTab', key: 'MusicTab' },
-  { name: 'SearchTab', key: 'SearchTab' },
   { name: 'LibraryTab', key: 'LibraryTab' },
-  { name: 'ProfileTab', key: 'ProfileTab' },
+  { name: 'SearchTab', key: 'SearchTab' },
 ];
 
 interface TabItemProps {
@@ -97,6 +88,7 @@ interface TabItemProps {
   indicatorX: SharedValue<number>;
   tabWidth: number;
   isDark: boolean;
+  isLandscape: boolean;
 }
 
 // ── Ultra-Fast Native Tab Item with Dynamic Optical Lens Magnification ──
@@ -110,6 +102,7 @@ const AnimatedTabItem = React.memo(({
   indicatorX,
   tabWidth,
   isDark,
+  isLandscape,
 }: TabItemProps) => {
   const colors = isDark ? APPLE_LIQUID_COLORS.dark : APPLE_LIQUID_COLORS.light;
 
@@ -126,7 +119,7 @@ const AnimatedTabItem = React.memo(({
     return {
       transform: [
         { scale: 1 + lensFocus * 0.08 },
-        { translateY: -lensFocus * 1.5 },
+        { translateY: isLandscape ? 0 : -lensFocus * 1.5 },
       ],
       opacity: 0.55 + lensFocus * 0.45,
     };
@@ -138,11 +131,17 @@ const AnimatedTabItem = React.memo(({
       style={styles.tabButton}
       hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
     >
-      <Animated.View style={[styles.tabItemInner, animatedLensStyle]}>
-        <View style={styles.iconWrapper}>
+      <Animated.View
+        style={[
+          styles.tabItemInner,
+          isLandscape && styles.tabItemInnerInline,
+          animatedLensStyle,
+        ]}
+      >
+        <View style={isLandscape ? styles.iconWrapperInline : styles.iconWrapper}>
           <Ionicons
             name={(isActive ? filledIcon : outlineIcon) as any}
-            size={APPLE_BAR_METRICS.iconSize}
+            size={isLandscape ? 18 : APPLE_BAR_METRICS.iconSize}
             color={isActive ? colors.activeTint : colors.inactiveTint}
           />
         </View>
@@ -150,6 +149,7 @@ const AnimatedTabItem = React.memo(({
           style={[
             styles.tabLabel,
             {
+              fontSize: isLandscape ? 12 : APPLE_BAR_METRICS.labelSize,
               color: isActive ? colors.activeTint : colors.inactiveTint,
               fontWeight: isActive ? '700' : '500',
             },
@@ -180,6 +180,8 @@ export const AppleLiquidGlassTabBar: React.FC<AppleLiquidGlassTabBarProps> = ({
   const language = useLanguageStore((s) => s.language);
   const isDockMinimized = useAudioStore((s) => s.isDockMinimized);
   const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const isLandscape = width > height;
   const colors = isDark ? APPLE_LIQUID_COLORS.dark : APPLE_LIQUID_COLORS.light;
 
   const dockCollapse = useSharedValue(isDockMinimized ? 1 : 0);
@@ -200,19 +202,35 @@ export const AppleLiquidGlassTabBar: React.FC<AppleLiquidGlassTabBarProps> = ({
   const numTabs = routes.length || 3;
   const currentIndex = activeIndex !== undefined ? activeIndex : (state?.index ?? 0);
 
-  // Exact Apple Floating Island Proportions
-  const containerWidth = width - APPLE_BAR_METRICS.horizontalMargin * 2;
+  // Exact Apple Floating Island Proportions (Portrait vs sleek Landscape inline pill)
+  const barHeight = isLandscape ? 46 : APPLE_BAR_METRICS.barHeight;
+  const bubbleHeight = barHeight - APPLE_BAR_METRICS.innerInset * 2;
+  const landscapePillWidth = Math.min(
+    430,
+    Math.max(320, width - Math.max(insets.left, insets.right, 64) * 2)
+  );
+  const horizontalMargin = isLandscape
+    ? Math.max(Math.round((width - landscapePillWidth) / 2), 64)
+    : APPLE_BAR_METRICS.horizontalMargin;
+  const containerWidth = Math.max(220, width - horizontalMargin * 2);
   const innerWidth = containerWidth - APPLE_BAR_METRICS.innerInset * 2;
   const tabWidth = innerWidth / numTabs;
   const indicatorWidth = tabWidth;
 
-  const bottomOffset = Math.max(insets.bottom + 6, APPLE_BAR_METRICS.bottomOffset);
+  const bottomOffset = isLandscape
+    ? Math.max(insets.bottom + 2, 10)
+    : Math.max(insets.bottom + 6, APPLE_BAR_METRICS.bottomOffset);
 
   // 🚀 Pure GPU Shared Values for Bubble Position & Crisp Physics
   const indicatorX = useSharedValue(currentIndex * tabWidth);
   const bubbleScaleX = useSharedValue(1);
   const bubbleScaleY = useSharedValue(1);
   const targetIndexRef = useRef(currentIndex);
+
+  // Keep pill aligned immediately when screen rotates and tabWidth changes
+  useEffect(() => {
+    indicatorX.value = currentIndex * tabWidth;
+  }, [tabWidth, currentIndex, indicatorX]);
 
   // iOS Crisp Spring Settle (Zero Stuck State Guarantee)
   const settleToPosition = useCallback(
@@ -344,8 +362,9 @@ export const AppleLiquidGlassTabBar: React.FC<AppleLiquidGlassTabBarProps> = ({
       style={[
         styles.outerContainer,
         {
-          left: APPLE_BAR_METRICS.horizontalMargin,
-          right: APPLE_BAR_METRICS.horizontalMargin,
+          height: barHeight,
+          left: horizontalMargin,
+          right: horizontalMargin,
           bottom: bottomOffset,
         },
         animatedDockStyle,
@@ -357,6 +376,8 @@ export const AppleLiquidGlassTabBar: React.FC<AppleLiquidGlassTabBarProps> = ({
           style={[
             styles.mattePillContainer,
             {
+              height: barHeight,
+              borderRadius: barHeight / 2,
               backgroundColor: colors.barBg,
               borderColor: colors.barBorder,
               borderTopColor: colors.barBorderTop,
@@ -377,13 +398,13 @@ export const AppleLiquidGlassTabBar: React.FC<AppleLiquidGlassTabBarProps> = ({
               scaleX={bubbleScaleX}
               scaleY={bubbleScaleY}
               width={indicatorWidth}
-              height={APPLE_BAR_METRICS.bubbleHeight}
-              borderRadius={APPLE_BAR_METRICS.bubbleHeight / 2}
+              height={bubbleHeight}
+              borderRadius={bubbleHeight / 2}
               isDark={isDark}
             />
           </View>
 
-          {/* 3 Fast Unified Tabs */}
+          {/* Fixed-Order Liquid Glass Tabs */}
           <View style={[styles.tabsRow, { paddingHorizontal: APPLE_BAR_METRICS.innerInset }]}>
             {routes.map((route: any, index: number) => {
               const meta = TAB_METAS[route.name] || {
@@ -405,6 +426,7 @@ export const AppleLiquidGlassTabBar: React.FC<AppleLiquidGlassTabBarProps> = ({
                   indicatorX={indicatorX}
                   tabWidth={tabWidth}
                   isDark={isDark}
+                  isLandscape={isLandscape}
                   onPressTab={handleTabSelect}
                 />
               );
@@ -444,6 +466,7 @@ const styles = StyleSheet.create({
   tabsRow: {
     flex: 1,
     flexDirection: 'row',
+    direction: 'ltr',
     alignItems: 'center',
     zIndex: 2,
     height: '100%',
@@ -460,10 +483,18 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+  tabItemInnerInline: {
+    flexDirection: 'row',
+    gap: 6,
+  },
   iconWrapper: {
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 2, // 2px gap per Apple spec
+  },
+  iconWrapperInline: {
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   tabLabel: {
     fontSize: APPLE_BAR_METRICS.labelSize,

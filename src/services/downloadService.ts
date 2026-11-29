@@ -66,11 +66,14 @@ export function resolveDownloadedMediaMode(track?: DownloadedTrack | null): Down
 
 export interface DownloadProgressState {
   videoId: string;
+  title?: string;
+  artist?: string;
+  thumbnail?: string;
   progress: number; // 0.0 -> 1.0
   totalBytes: number;
   writtenBytes: number;
   downloadingMode?: DownloadMediaMode;
-  status: 'probing' | 'downloading' | 'completed' | 'error';
+  status: 'probing' | 'downloading' | 'paused' | 'completed' | 'error';
   error?: string;
 }
 
@@ -467,11 +470,43 @@ async function extractSoundCloudAudioCandidates(track: Track): Promise<ResolvedS
   return candidates;
 }
 
+const PAUSE_SENTINEL = '__DOWNLOAD_PAUSED__';
+const CANCEL_SENTINEL = '__DOWNLOAD_CANCELLED__';
+
+interface DownloadPauseSnapshot {
+  mediaKind: 'audio' | 'video';
+  savable: FileSystem.DownloadPauseState;
+  qualityLabel?: string;
+}
+
+interface DownloadJobController {
+  videoId: string;
+  track: Track;
+  quality: AudioQualityOption;
+  mode: DownloadMediaMode;
+  resumable: FileSystem.DownloadResumable | null;
+  pauseRequested: boolean;
+  cancelRequested: boolean;
+  pauseSnapshot: DownloadPauseSnapshot | null;
+  lastProgress: DownloadProgressState;
+}
+
+interface PausedDownloadRecord {
+  track: Track;
+  quality: AudioQualityOption;
+  mode: DownloadMediaMode;
+  snapshot: DownloadPauseSnapshot | null;
+  progressState: DownloadProgressState;
+}
+
 async function downloadHlsSegmentsToFile(
   m3u8Url: string,
   tempPartUri: string,
-  onProgress: (ratio: number, writtenBytes: number, totalBytes: number) => void
+  onProgress: (ratio: number, writtenBytes: number, totalBytes: number) => void,
+  job?: DownloadJobController
 ): Promise<void> {
+  if (job?.cancelRequested) throw new Error(CANCEL_SENTINEL);
+  if (job?.pauseRequested) throw new Error(PAUSE_SENTINEL);
   const m3u8Res = await fetch(m3u8Url, {
     headers: { 'User-Agent': BROWSER_WATCH_USER_AGENT },
   });
@@ -499,12 +534,16 @@ async function downloadHlsSegmentsToFile(
 
   const worker = async () => {
     while (true) {
+      if (job?.cancelRequested) throw new Error(CANCEL_SENTINEL);
+      if (job?.pauseRequested) throw new Error(PAUSE_SENTINEL);
       const idx = cursor++;
       if (idx >= allUrls.length) break;
       const segUrl = allUrls[idx];
       const segRes = await fetch(segUrl, {
         headers: { 'User-Agent': BROWSER_WATCH_USER_AGENT },
       });
+      if (job?.cancelRequested) throw new Error(CANCEL_SENTINEL);
+      if (job?.pauseRequested) throw new Error(PAUSE_SENTINEL);
       if (!segRes.ok) {
         throw new Error(`Segment ${idx + 1} HTTP ${segRes.status}`);
       }
@@ -1216,7 +1255,8 @@ async function preflightVerifiedCandidates(
 }
 
 /**
- * Shared atomic media candidate downloader with range-scaled progress reporting.
+ * Shared atomic media candidate downloader with range-scaled progress reporting
+ * and native DownloadResumable Pause/Resume snapshot support.
  */
 async function downloadCandidatesToLocalFile(params: {
   candidates: ResolvedStreamCandidate[];
@@ -1225,21 +1265,100 @@ async function downloadCandidatesToLocalFile(params: {
   progressStart: number;
   progressEnd: number;
   onProgress: (ratio: number, writtenBytes: number, totalBytes: number) => void;
+  job?: DownloadJobController;
+  resumeSnapshot?: DownloadPauseSnapshot | null;
 }): Promise<{ localUri: string; size: number; qualityLabel?: string }> {
-  const { candidates, cleanId, mediaKind, progressStart, progressEnd, onProgress } = params;
+  const {
+    candidates,
+    cleanId,
+    mediaKind,
+    progressStart,
+    progressEnd,
+    onProgress,
+    job,
+    resumeSnapshot,
+  } = params;
   const tempPartUri = `${TRACKS_DIR}${cleanId}.${mediaKind}.part`;
   const minBytes = mediaKind === 'video' ? MIN_VIDEO_BYTES : MIN_AUDIO_BYTES;
   let lastError: any = null;
 
-  for (let i = 0; i < candidates.length; i++) {
-    const { url: streamUrl, kind = 'direct', ext, qualityLabel, headers: candidateHeaders } = candidates[i];
-    const resolvedAudioExt = ext || (streamUrl.toLowerCase().includes('.mp3') ? 'mp3' : 'm4a');
+  const checkAborted = () => {
+    if (job?.cancelRequested) throw new Error(CANCEL_SENTINEL);
+    if (job?.pauseRequested) throw new Error(PAUSE_SENTINEL);
+  };
+
+  const finalizeTempFile = async (
+    resolvedExt: string,
+    label?: string
+  ): Promise<{ localUri: string; size: number; qualityLabel?: string } | null> => {
     const targetLocalUri =
       mediaKind === 'video'
         ? `${TRACKS_DIR}${cleanId}.mp4`
-        : resolvedAudioExt === 'mp4'
+        : resolvedExt === 'mp4'
           ? `${TRACKS_DIR}${cleanId}_aud.mp4`
-          : `${TRACKS_DIR}${cleanId}.${resolvedAudioExt}`;
+          : `${TRACKS_DIR}${cleanId}.${resolvedExt}`;
+
+    const { ok, size } = await verifyMediaFileIntegrity(tempPartUri, minBytes);
+    if (!ok) {
+      await FileSystem.deleteAsync(tempPartUri, { idempotent: true }).catch(() => {});
+      lastError = new Error(`Downloaded ${mediaKind} file invalid (${(size / 1024).toFixed(1)} KB)`);
+      return null;
+    }
+
+    if (mediaKind === 'audio') {
+      await FileSystem.deleteAsync(`${TRACKS_DIR}${cleanId}.m4a`, { idempotent: true }).catch(() => {});
+      await FileSystem.deleteAsync(`${TRACKS_DIR}${cleanId}.mp3`, { idempotent: true }).catch(() => {});
+      await FileSystem.deleteAsync(`${TRACKS_DIR}${cleanId}_aud.mp4`, { idempotent: true }).catch(() => {});
+    } else {
+      await FileSystem.deleteAsync(`${TRACKS_DIR}${cleanId}.mp4`, { idempotent: true }).catch(() => {});
+    }
+
+    await FileSystem.moveAsync({ from: tempPartUri, to: targetLocalUri });
+    return { localUri: targetLocalUri, size, qualityLabel: label };
+  };
+
+  // Fast Path: Resume from an active OS DownloadPauseState snapshot if present
+  if (resumeSnapshot && resumeSnapshot.mediaKind === mediaKind && resumeSnapshot.savable?.url) {
+    checkAborted();
+    try {
+      const savable = resumeSnapshot.savable;
+      const resumed = FileSystem.createDownloadResumable(
+        savable.url,
+        savable.fileUri || tempPartUri,
+        savable.options,
+        (downloadProgress) => {
+          const expected = downloadProgress.totalBytesExpectedToWrite;
+          const written = downloadProgress.totalBytesWritten;
+          const rawFraction = expected > 0 ? Math.min(written / expected, 1) : 0.45;
+          const scaled = progressStart + rawFraction * (progressEnd - progressStart);
+          onProgress(Math.min(progressEnd, Math.max(progressStart, scaled)), written, expected);
+        },
+        savable.resumeData
+      );
+      if (job) job.resumable = resumed;
+      const result = savable.resumeData
+        ? await resumed.resumeAsync()
+        : await resumed.downloadAsync();
+      checkAborted();
+      if (result?.uri && (!(result as any).status || (result as any).status < 400)) {
+        const lower = savable.url.toLowerCase();
+        const extFromUrl = lower.includes('.mp3') ? 'mp3' : lower.includes('mp4') ? 'mp4' : 'm4a';
+        const done = await finalizeTempFile(extFromUrl, resumeSnapshot.qualityLabel);
+        if (done) return done;
+      }
+    } catch (resumeErr: any) {
+      checkAborted();
+      lastError = resumeErr;
+      await FileSystem.deleteAsync(tempPartUri, { idempotent: true }).catch(() => {});
+    } finally {
+      if (job) job.resumable = null;
+    }
+  }
+
+  for (let i = 0; i < candidates.length; i++) {
+    checkAborted();
+    const { url: streamUrl, kind = 'direct', ext, qualityLabel, headers: candidateHeaders } = candidates[i];
+    const resolvedAudioExt = ext || (streamUrl.toLowerCase().includes('.mp3') ? 'mp3' : 'm4a');
 
     onProgress(progressStart, 0, 0);
 
@@ -1249,10 +1368,15 @@ async function downloadCandidatesToLocalFile(params: {
       if (streamUrl.startsWith('file://')) {
         await FileSystem.copyAsync({ from: streamUrl, to: tempPartUri });
       } else if (kind === 'hls_m4a' || kind === 'hls_mp3') {
-        await downloadHlsSegmentsToFile(streamUrl, tempPartUri, (pct, written, total) => {
-          const scaled = progressStart + pct * (progressEnd - progressStart);
-          onProgress(Math.min(progressEnd, Math.max(progressStart, scaled)), written, total);
-        });
+        await downloadHlsSegmentsToFile(
+          streamUrl,
+          tempPartUri,
+          (pct, written, total) => {
+            const scaled = progressStart + pct * (progressEnd - progressStart);
+            onProgress(Math.min(progressEnd, Math.max(progressStart, scaled)), written, total);
+          },
+          job
+        );
       } else {
         const resumable = FileSystem.createDownloadResumable(
           streamUrl,
@@ -1270,7 +1394,10 @@ async function downloadCandidatesToLocalFile(params: {
             onProgress(Math.min(progressEnd, Math.max(progressStart, scaled)), written, expected);
           }
         );
+        if (job) job.resumable = resumable;
         const result = await resumable.downloadAsync();
+        if (job) job.resumable = null;
+        checkAborted();
         if (!result?.uri) {
           throw new Error(`Empty response from source #${i + 1}`);
         }
@@ -1279,24 +1406,21 @@ async function downloadCandidatesToLocalFile(params: {
         }
       }
 
-      const { ok, size } = await verifyMediaFileIntegrity(tempPartUri, minBytes);
-      if (!ok) {
-        await FileSystem.deleteAsync(tempPartUri, { idempotent: true }).catch(() => {});
-        lastError = new Error(`Downloaded ${mediaKind} file invalid (${(size / 1024).toFixed(1)} KB)`);
-        continue;
-      }
-
-      if (mediaKind === 'audio') {
-        await FileSystem.deleteAsync(`${TRACKS_DIR}${cleanId}.m4a`, { idempotent: true }).catch(() => {});
-        await FileSystem.deleteAsync(`${TRACKS_DIR}${cleanId}.mp3`, { idempotent: true }).catch(() => {});
-        await FileSystem.deleteAsync(`${TRACKS_DIR}${cleanId}_aud.mp4`, { idempotent: true }).catch(() => {});
-      } else {
-        await FileSystem.deleteAsync(`${TRACKS_DIR}${cleanId}.mp4`, { idempotent: true }).catch(() => {});
-      }
-
-      await FileSystem.moveAsync({ from: tempPartUri, to: targetLocalUri });
-      return { localUri: targetLocalUri, size, qualityLabel };
+      checkAborted();
+      const done = await finalizeTempFile(resolvedAudioExt, qualityLabel);
+      if (done) return done;
     } catch (candidateErr: any) {
+      if (job) job.resumable = null;
+      if (job?.cancelRequested) {
+        await FileSystem.deleteAsync(tempPartUri, { idempotent: true }).catch(() => {});
+        throw new Error(CANCEL_SENTINEL);
+      }
+      if (job?.pauseRequested || candidateErr?.message === PAUSE_SENTINEL) {
+        if (job && !job.pauseSnapshot) {
+          job.pauseSnapshot = null;
+        }
+        throw new Error(PAUSE_SENTINEL);
+      }
       lastError = candidateErr;
       await FileSystem.deleteAsync(tempPartUri, { idempotent: true }).catch(() => {});
     }
@@ -1330,6 +1454,8 @@ class AudioDownloadService {
     }>
   >();
   private inFlightDownloads = new Map<string, Promise<DownloadedTrack>>();
+  private activeJobs = new Map<string, DownloadJobController>();
+  private pausedDownloads = new Map<string, PausedDownloadRecord>();
   private cachedTracksById = new Map<string, DownloadedTrack>();
   private hasLoadedManifestCache = false;
   private manifestPrimePromise: Promise<void> | null = null;
@@ -1779,12 +1905,13 @@ class AudioDownloadService {
 
   /**
    * Single-flight atomic track download supporting 'audio' (Music Only), 'video' (Video Only),
-   * or 'full' (Music + Video), plus incremental upgrades without re-downloading existing media.
+   * or 'full' (Music + Video), plus Pause/Resume snapshots and incremental upgrades.
    */
   async downloadTrack(
     track: Track,
     qualityOrOptions: AudioQualityOption | DownloadTrackOptions = 'auto',
-    onProgressUpdate?: (progress: number) => void
+    onProgressUpdate?: (progress: number) => void,
+    resumeSnapshot?: DownloadPauseSnapshot | null
   ): Promise<DownloadedTrack> {
     const videoId = track.videoId || String((track as any).id || '').trim();
     if (!videoId) {
@@ -1800,6 +1927,8 @@ class AudioDownloadService {
             onProgressUpdate: qualityOrOptions?.onProgressUpdate || onProgressUpdate,
           };
 
+    this.pausedDownloads.delete(videoId);
+
     const existingPromise = this.inFlightDownloads.get(videoId);
     if (existingPromise) {
       return existingPromise;
@@ -1810,7 +1939,8 @@ class AudioDownloadService {
       videoId,
       opts.quality || 'auto',
       opts.mode || 'audio',
-      opts.onProgressUpdate
+      opts.onProgressUpdate,
+      resumeSnapshot
     );
     this.inFlightDownloads.set(videoId, downloadPromise);
     try {
@@ -1820,37 +1950,153 @@ class AudioDownloadService {
     }
   }
 
+  /**
+   * Pauses an active download cleanly, storing its DownloadPauseState snapshot
+   * and freezing progress in activeDownloads with status 'paused'.
+   */
+  async pauseDownload(videoId: string): Promise<boolean> {
+    if (!videoId) return false;
+    const job = this.activeJobs.get(videoId);
+    if (!job) return false;
+
+    job.pauseRequested = true;
+    const pausedState: DownloadProgressState = {
+      ...job.lastProgress,
+      status: 'paused',
+    };
+
+    if (job.resumable) {
+      try {
+        const savable = await job.resumable.pauseAsync();
+        const lower = savable?.url?.toLowerCase?.() || '';
+        const mediaKind: 'audio' | 'video' =
+          lower.includes('.mp4') && !savable.fileUri?.includes('.audio.') ? 'video' : 'audio';
+        job.pauseSnapshot = { mediaKind, savable };
+      } catch {
+        // Fallback: no resumeData captured yet; resumeDownload restarts cleanly
+      }
+    }
+
+    this.pausedDownloads.set(videoId, {
+      track: job.track,
+      quality: job.quality,
+      mode: job.mode,
+      snapshot: job.pauseSnapshot,
+      progressState: pausedState,
+    });
+
+    useDownloadStore.setState((s) => ({
+      activeDownloads: {
+        ...s.activeDownloads,
+        [videoId]: pausedState,
+      },
+    }));
+    return true;
+  }
+
+  /**
+   * Resumes a paused download from saved DownloadPauseState (or restarts cleanly).
+   */
+  async resumeDownload(videoId: string): Promise<DownloadedTrack | null> {
+    if (!videoId) return null;
+    const paused = this.pausedDownloads.get(videoId);
+    if (!paused) return null;
+    this.pausedDownloads.delete(videoId);
+    return this.downloadTrack(
+      paused.track,
+      { mode: paused.mode, quality: paused.quality },
+      undefined,
+      paused.snapshot
+    );
+  }
+
+  /**
+   * Cancels an active or paused download and cleans temporary partial files.
+   */
+  async cancelDownload(videoId: string): Promise<void> {
+    if (!videoId) return;
+    const cleanId = videoId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const job = this.activeJobs.get(videoId);
+    if (job) {
+      job.cancelRequested = true;
+      if (job.resumable) {
+        await job.resumable.pauseAsync().catch(() => {});
+      }
+    }
+    this.pausedDownloads.delete(videoId);
+    this.activeJobs.delete(videoId);
+
+    useDownloadStore.setState((s) => {
+      const copy = { ...s.activeDownloads };
+      delete copy[videoId];
+      return { activeDownloads: copy };
+    });
+
+    await FileSystem.deleteAsync(`${TRACKS_DIR}${cleanId}.audio.part`, { idempotent: true }).catch(() => {});
+    await FileSystem.deleteAsync(`${TRACKS_DIR}${cleanId}.video.part`, { idempotent: true }).catch(() => {});
+  }
+
   private async executeDownloadTrack(
     track: Track,
     videoId: string,
     quality: AudioQualityOption,
     mode: DownloadMediaMode,
-    onProgressUpdate?: (progress: number) => void
+    onProgressUpdate?: (progress: number) => void,
+    resumeSnapshot?: DownloadPauseSnapshot | null
   ): Promise<DownloadedTrack> {
     await this.ensureDirectories();
 
+    const enrichState = (progressState: DownloadProgressState): DownloadProgressState => ({
+      ...progressState,
+      title: progressState.title || track.title,
+      artist: progressState.artist || track.artist,
+      thumbnail: progressState.thumbnail || track.thumbnail || '',
+    });
+
+    const job: DownloadJobController = {
+      videoId,
+      track,
+      quality,
+      mode,
+      resumable: null,
+      pauseRequested: false,
+      cancelRequested: false,
+      pauseSnapshot: null,
+      lastProgress: enrichState({
+        videoId,
+        progress: 0.04,
+        totalBytes: 0,
+        writtenBytes: 0,
+        downloadingMode: mode,
+        status: 'probing',
+      }),
+    };
+    this.activeJobs.set(videoId, job);
+
     const updateStoreProgress = (progressState: DownloadProgressState) => {
+      if (job.cancelRequested || job.pauseRequested) return;
+      const enriched = enrichState(progressState);
+      job.lastProgress = enriched;
       useDownloadStore.setState((s) => ({
         activeDownloads: {
           ...s.activeDownloads,
-          [videoId]: progressState,
+          [videoId]: enriched,
         },
       }));
-      onProgressUpdate?.(progressState.progress);
+      onProgressUpdate?.(enriched.progress);
     };
 
-    updateStoreProgress({
-      videoId,
-      progress: 0.04,
-      totalBytes: 0,
-      writtenBytes: 0,
-      downloadingMode: mode,
-      status: 'probing',
-    });
+    const assertNotInterrupted = () => {
+      if (job.cancelRequested) throw new Error(CANCEL_SENTINEL);
+      if (job.pauseRequested) throw new Error(PAUSE_SENTINEL);
+    };
+
+    updateStoreProgress(job.lastProgress);
 
     try {
       const cleanId = videoId.replace(/[^a-zA-Z0-9_-]/g, '_');
       const existing = await this.getLocalTrack(videoId);
+      assertNotInterrupted();
 
       const needAudio = (mode === 'audio' || mode === 'full') && !existing?.audioLocalUri;
       const needVideo = (mode === 'video' || mode === 'full') && !existing?.videoLocalUri;
@@ -1902,11 +2148,11 @@ class AudioDownloadService {
             status: 'probing',
           });
         });
+        assertNotInterrupted();
         bitrateLabel = audioProbe.bitrateLabel;
 
         const firstAudioExt = audioProbe.candidates[0]?.ext;
         if (firstAudioExt === 'mp4') {
-          // Single progressive MP4 (contains both Video + AAC Audio) -> 1 download, 0ms instant Music<->Video sync!
           const videoProbe = await this.probeVideoStream(track, (ratio) => {
             updateStoreProgress({
               videoId,
@@ -1917,6 +2163,7 @@ class AudioDownloadService {
               status: 'probing',
             });
           });
+          assertNotInterrupted();
           const mergedCandidates =
             videoProbe.candidates.length > 0 ? videoProbe.candidates : audioProbe.candidates;
           videoQualityLabel = videoProbe.videoQualityLabel || mergedCandidates[0]?.qualityLabel || '360p MP4';
@@ -1927,6 +2174,8 @@ class AudioDownloadService {
             mediaKind: 'video',
             progressStart: 0.32,
             progressEnd: 0.96,
+            job,
+            resumeSnapshot: resumeSnapshot?.mediaKind === 'video' ? resumeSnapshot : null,
             onProgress: (ratio, written, total) => {
               updateStoreProgress({
                 videoId,
@@ -1951,6 +2200,8 @@ class AudioDownloadService {
             mediaKind: 'audio',
             progressStart: 0.20,
             progressEnd: 0.48,
+            job,
+            resumeSnapshot: resumeSnapshot?.mediaKind === 'audio' ? resumeSnapshot : null,
             onProgress: (ratio, written, total) => {
               updateStoreProgress({
                 videoId,
@@ -1965,6 +2216,7 @@ class AudioDownloadService {
           audioLocalUri = audioRes.localUri;
           audioSizeBytes = audioRes.size;
 
+          assertNotInterrupted();
           const videoProbe = await this.probeVideoStream(track, (ratio) => {
             updateStoreProgress({
               videoId,
@@ -1975,6 +2227,7 @@ class AudioDownloadService {
               status: 'probing',
             });
           });
+          assertNotInterrupted();
           videoQualityLabel = videoProbe.videoQualityLabel;
 
           const videoRes = await downloadCandidatesToLocalFile({
@@ -1983,6 +2236,8 @@ class AudioDownloadService {
             mediaKind: 'video',
             progressStart: 0.64,
             progressEnd: 0.96,
+            job,
+            resumeSnapshot: resumeSnapshot?.mediaKind === 'video' ? resumeSnapshot : null,
             onProgress: (ratio, written, total) => {
               updateStoreProgress({
                 videoId,
@@ -2010,9 +2265,9 @@ class AudioDownloadService {
               status: 'probing',
             });
           });
+          assertNotInterrupted();
           bitrateLabel = audioProbe.bitrateLabel;
 
-          // Upgrade case 2: Video Only already downloaded & audio fell back to same MP4 -> unlock in 0ms!
           if (videoLocalUri && audioProbe.candidates[0]?.ext === 'mp4') {
             audioLocalUri = videoLocalUri;
             audioSizeBytes = 0;
@@ -2023,6 +2278,8 @@ class AudioDownloadService {
               mediaKind: 'audio',
               progressStart: 0.32,
               progressEnd: 0.96,
+              job,
+              resumeSnapshot: resumeSnapshot?.mediaKind === 'audio' ? resumeSnapshot : null,
               onProgress: (ratio, written, total) => {
                 updateStoreProgress({
                   videoId,
@@ -2040,6 +2297,7 @@ class AudioDownloadService {
         }
 
         if (needVideo) {
+          assertNotInterrupted();
           const videoProbe = await this.probeVideoStream(track, (ratio) => {
             updateStoreProgress({
               videoId,
@@ -2050,6 +2308,7 @@ class AudioDownloadService {
               status: 'probing',
             });
           });
+          assertNotInterrupted();
           videoQualityLabel = videoProbe.videoQualityLabel;
 
           const videoRes = await downloadCandidatesToLocalFile({
@@ -2058,6 +2317,8 @@ class AudioDownloadService {
             mediaKind: 'video',
             progressStart: 0.32,
             progressEnd: 0.96,
+            job,
+            resumeSnapshot: resumeSnapshot?.mediaKind === 'video' ? resumeSnapshot : null,
             onProgress: (ratio, written, total) => {
               updateStoreProgress({
                 videoId,
@@ -2151,6 +2412,36 @@ class AudioDownloadService {
 
       return newDownloadedTrack;
     } catch (error: any) {
+      if (job.cancelRequested || error?.message === CANCEL_SENTINEL) {
+        useDownloadStore.setState((s) => {
+          const copy = { ...s.activeDownloads };
+          delete copy[videoId];
+          return { activeDownloads: copy };
+        });
+        throw Object.assign(new Error(CANCEL_SENTINEL), { isCancelled: true });
+      }
+      if (job.pauseRequested || error?.message === PAUSE_SENTINEL) {
+        const pausedState: DownloadProgressState = {
+          ...job.lastProgress,
+          status: 'paused',
+        };
+        if (!this.pausedDownloads.has(videoId)) {
+          this.pausedDownloads.set(videoId, {
+            track,
+            quality,
+            mode,
+            snapshot: job.pauseSnapshot,
+            progressState: pausedState,
+          });
+        }
+        useDownloadStore.setState((s) => ({
+          activeDownloads: {
+            ...s.activeDownloads,
+            [videoId]: pausedState,
+          },
+        }));
+        throw Object.assign(new Error(PAUSE_SENTINEL), { isPaused: true });
+      }
       updateStoreProgress({
         videoId,
         progress: 0,
@@ -2169,6 +2460,8 @@ class AudioDownloadService {
         });
       }, 2500);
       throw error;
+    } finally {
+      this.activeJobs.delete(videoId);
     }
   }
 
@@ -2265,6 +2558,39 @@ class AudioDownloadService {
     };
   }
 
+  /**
+   * Batch deletes multiple downloaded tracks in a single manifest write & store refresh.
+   */
+  async deleteDownloadedTracksBatch(videoIds: string[]): Promise<number> {
+    if (!videoIds || videoIds.length === 0) return 0;
+    const idSet = new Set(videoIds);
+    try {
+      const currentList = await this.getDownloadedTracks();
+      const targets = currentList.filter((t) => idSet.has(t.videoId));
+      if (targets.length === 0) return 0;
+
+      for (const target of targets) {
+        if (target.audioLocalUri) {
+          await FileSystem.deleteAsync(target.audioLocalUri, { idempotent: true }).catch(() => {});
+        }
+        if (target.videoLocalUri) {
+          await FileSystem.deleteAsync(target.videoLocalUri, { idempotent: true }).catch(() => {});
+        }
+        if (target.artworkLocalUri) {
+          await FileSystem.deleteAsync(target.artworkLocalUri, { idempotent: true }).catch(() => {});
+        }
+      }
+
+      const updatedList = currentList.filter((t) => !idSet.has(t.videoId));
+      await this.saveManifest(updatedList);
+      await useDownloadStore.getState().loadManifest();
+      return targets.length;
+    } catch (e) {
+      console.warn('[DownloadService] Batch delete error:', e);
+      return 0;
+    }
+  }
+
   async clearAllDownloads(): Promise<boolean> {
     try {
       const dirInfo = await FileSystem.getInfoAsync(DOWNLOAD_BASE_DIR);
@@ -2284,6 +2610,15 @@ class AudioDownloadService {
 }
 
 export const downloadService = new AudioDownloadService();
+
+export function isDownloadInterruptedError(error: any): boolean {
+  return Boolean(
+    error?.isPaused ||
+      error?.isCancelled ||
+      error?.message === PAUSE_SENTINEL ||
+      error?.message === CANCEL_SENTINEL
+  );
+}
 
 /**
  * Shared queue mapper ensuring Audio Only, Video Only, and Full offline items

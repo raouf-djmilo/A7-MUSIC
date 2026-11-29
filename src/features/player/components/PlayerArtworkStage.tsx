@@ -16,7 +16,7 @@ export interface PlayerArtworkStageProps {
   artworkUri?: string | null;
   artworkSource?: any;
   isPlaying: boolean;
-  /** لتعديل الحجم عند الإيقاف المؤقت (الافتراضي 0.86 مثل Apple Music) */
+  /** Apple Music paused shrink factor (default 0.86) */
   pausedScale?: number;
   size?: number;
 }
@@ -36,14 +36,14 @@ export const PlayerArtworkStage: React.FC<PlayerArtworkStageProps> = ({
 }) => {
   const actualSize = size || DEFAULT_ARTWORK_SIZE;
   const scale = useSharedValue(isPlaying ? 1 : pausedScale);
-  const shadowOpacity = useSharedValue(isPlaying ? 0.45 : 0.18);
+  const shadowOpacity = useSharedValue(isPlaying ? 0.44 : 0.16);
   const shadowRadius = useSharedValue(isPlaying ? 28 : 14);
 
   useEffect(() => {
     scale.value = withSpring(isPlaying ? 1 : pausedScale, ARTWORK_SPRING);
-    shadowOpacity.value = withSpring(isPlaying ? 0.45 : 0.18, ARTWORK_SPRING);
+    shadowOpacity.value = withSpring(isPlaying ? 0.44 : 0.16, ARTWORK_SPRING);
     shadowRadius.value = withSpring(isPlaying ? 28 : 14, ARTWORK_SPRING);
-  }, [isPlaying, pausedScale]);
+  }, [isPlaying, pausedScale, scale, shadowOpacity, shadowRadius]);
 
   const animatedContainerStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
@@ -65,12 +65,10 @@ export const PlayerArtworkStage: React.FC<PlayerArtworkStageProps> = ({
             uri={artworkUri}
             source={artworkSource}
             style={styles.artworkImage}
-            borderRadius={18}
+            borderRadius={14}
             isDark={true}
             priority="high"
           />
-          {/* حافة زجاجية نانوية رفيعة تبرز الغلاف فوق الخلفية المتدرجة */}
-          <View pointerEvents="none" style={styles.glassRimOverlay} />
         </View>
       </Animated.View>
     </View>
@@ -84,7 +82,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   artworkShadowBox: {
-    borderRadius: 18,
+    borderRadius: 14,
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 18 },
     elevation: 16,
@@ -92,18 +90,12 @@ const styles = StyleSheet.create({
   artworkClip: {
     width: '100%',
     height: '100%',
-    borderRadius: 18,
+    borderRadius: 14,
     overflow: 'hidden',
   },
   artworkImage: {
     width: '100%',
     height: '100%',
-  },
-  glassRimOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    borderRadius: 18,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255, 255, 255, 0.22)',
   },
 });
 

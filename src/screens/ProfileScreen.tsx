@@ -283,32 +283,12 @@ export const ProfileScreen = () => {
       </View>
 
       {/* ── Top Liquid Glass Bar ── */}
-      <View style={styles.topBar}>
+      <View style={[styles.topBar, { flexDirection: rowDirection }]}>
         <TouchableOpacity
           activeOpacity={0.75}
           onPress={() => {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            navigation.navigate('Settings');
-          }}
-        >
-          <LiquidGlassSurface
-            glassStyle="regular"
-            isDark={isDark}
-            isInteractive
-            borderRadius={20}
-            style={[styles.topGlassBtn, { borderColor: palette.pillBorder }]}
-          >
-            <Ionicons name="settings-outline" size={20} color={palette.textPrimary} />
-          </LiquidGlassSurface>
-        </TouchableOpacity>
-
-        <Text style={[styles.topBarTitle, { color: palette.textPrimary, writingDirection }]}>{t.title}</Text>
-
-        <TouchableOpacity
-          activeOpacity={0.75}
-          onPress={() => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            toggleTheme();
+            navigation.goBack();
           }}
         >
           <LiquidGlassSurface
@@ -319,12 +299,56 @@ export const ProfileScreen = () => {
             style={[styles.topGlassBtn, { borderColor: palette.pillBorder }]}
           >
             <Ionicons
-              name={isDark ? 'sunny-outline' : 'moon-outline'}
-              size={20}
-              color={isDark ? '#F59E0B' : '#6366F1'}
+              name={isAr ? 'chevron-forward' : 'chevron-back'}
+              size={22}
+              color={palette.textPrimary}
             />
           </LiquidGlassSurface>
         </TouchableOpacity>
+
+        <Text style={[styles.topBarTitle, { color: palette.textPrimary, writingDirection }]}>{t.title}</Text>
+
+        <View style={{ flexDirection: rowDirection, alignItems: 'center', gap: 8 }}>
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              toggleTheme();
+            }}
+          >
+            <LiquidGlassSurface
+              glassStyle="regular"
+              isDark={isDark}
+              isInteractive
+              borderRadius={20}
+              style={[styles.topGlassBtn, { borderColor: palette.pillBorder }]}
+            >
+              <Ionicons
+                name={isDark ? 'sunny-outline' : 'moon-outline'}
+                size={20}
+                color={isDark ? '#F59E0B' : '#6366F1'}
+              />
+            </LiquidGlassSurface>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              navigation.navigate('Settings');
+            }}
+          >
+            <LiquidGlassSurface
+              glassStyle="regular"
+              isDark={isDark}
+              isInteractive
+              borderRadius={20}
+              style={[styles.topGlassBtn, { borderColor: palette.pillBorder }]}
+            >
+              <Ionicons name="settings-outline" size={20} color={palette.textPrimary} />
+            </LiquidGlassSurface>
+          </TouchableOpacity>
+        </View>
       </View>
 
       <ScrollView

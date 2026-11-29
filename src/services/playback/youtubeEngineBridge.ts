@@ -27,6 +27,7 @@ export type PlayerControlsBridge = {
   play: () => void;
   pause: () => void;
   seekTo?: (sec: number) => void;
+  setVolume?: (percent: number) => void;
   loadVideo?: (
     videoId: string,
     startSec?: number,

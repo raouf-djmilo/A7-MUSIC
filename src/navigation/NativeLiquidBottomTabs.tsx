@@ -4,7 +4,6 @@ import { DashboardScreen } from '../screens/DashboardScreen';
 import { MusicScreen } from '../screens/MusicScreen';
 import { MusicSearch } from '../screens/MusicSearch';
 import { MusicLibrary } from '../screens/MusicLibrary';
-import { ProfileScreen } from '../screens/ProfileScreen';
 import { useTheme } from '../theme/ThemeContext';
 import { useAudioStore } from '../store/useAudioStore';
 import { useLanguageStore } from '../store/useLanguageStore';
@@ -15,7 +14,7 @@ export interface NativeLiquidBottomTabsProps {
   onTabChange: (index: number) => void;
 }
 
-const TAB_KEYS = ['DashboardTab', 'MusicTab', 'SearchTab', 'LibraryTab', 'ProfileTab'] as const;
+const TAB_KEYS = ['DashboardTab', 'MusicTab', 'LibraryTab', 'SearchTab'] as const;
 
 /**
  * 🧪 Apple Native Liquid BottomTabs via react-native-screens 4.30
@@ -57,8 +56,27 @@ export const NativeLiquidBottomTabs: React.FC<NativeLiquidBottomTabsProps> = ({
   );
 
   // 🎨 High-contrast Apple vibrancy tints for active and inactive states
-  const screenAppearance = useMemo(
-    () => ({
+  const screenAppearance = useMemo(() => {
+    const inlineLayout = {
+      normal: {
+        tabBarItemIconColor: isDark
+          ? 'rgba(235, 235, 245, 0.55)'
+          : 'rgba(60, 60, 67, 0.55)',
+        tabBarItemTitleFontColor: isDark
+          ? 'rgba(235, 235, 245, 0.55)'
+          : 'rgba(60, 60, 67, 0.55)',
+        tabBarItemTitleFontSize: 13,
+        tabBarItemTitleFontWeight: '600' as const,
+      },
+      selected: {
+        tabBarItemIconColor: isDark ? '#FFFFFF' : '#000000',
+        tabBarItemTitleFontColor: isDark ? '#FFFFFF' : '#000000',
+        tabBarItemTitleFontSize: 13,
+        tabBarItemTitleFontWeight: '700' as const,
+      },
+    };
+
+    return {
       stacked: {
         normal: {
           tabBarItemIconColor: isDark
@@ -73,23 +91,10 @@ export const NativeLiquidBottomTabs: React.FC<NativeLiquidBottomTabsProps> = ({
           tabBarItemTitleFontColor: isDark ? '#FFFFFF' : '#000000',
         },
       },
-      inline: {
-        normal: {
-          tabBarItemIconColor: isDark
-            ? 'rgba(235, 235, 245, 0.55)'
-            : 'rgba(60, 60, 67, 0.55)',
-          tabBarItemTitleFontColor: isDark
-            ? 'rgba(235, 235, 245, 0.55)'
-            : 'rgba(60, 60, 67, 0.55)',
-        },
-        selected: {
-          tabBarItemIconColor: isDark ? '#FFFFFF' : '#000000',
-          tabBarItemTitleFontColor: isDark ? '#FFFFFF' : '#000000',
-        },
-      },
-    }),
-    [isDark]
-  );
+      inline: inlineLayout,
+      compactInline: inlineLayout,
+    };
+  }, [isDark]);
 
   const hostIosConfig = useMemo(
     () => ({
@@ -156,22 +161,6 @@ export const NativeLiquidBottomTabs: React.FC<NativeLiquidBottomTabsProps> = ({
         }}
       >
         <MusicLibrary />
-      </Tabs.Screen>
-
-      <Tabs.Screen
-        screenKey="ProfileTab"
-        title={isEn ? 'Profile' : 'حسابي'}
-        ios={{
-          icon: {
-            type: 'sfSymbol',
-            name: 'person',
-          },
-          overrideScrollViewContentInsetAdjustmentBehavior: false,
-          standardAppearance: screenAppearance,
-          scrollEdgeAppearance: screenAppearance,
-        }}
-      >
-        <ProfileScreen />
       </Tabs.Screen>
 
       <Tabs.Screen

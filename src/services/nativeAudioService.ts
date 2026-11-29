@@ -142,7 +142,7 @@ class NativeAudioService {
         player.showNowPlayingNotification = bgEnabled && !NativeModules.TrackPlayerModule;
         player.audioMixingMode = 'doNotMix';
         player.timeUpdateEventInterval = 0.35;
-        player.volume = 1.0;
+        player.volume = getAudioStore()?.getState()?.appVolume ?? 1.0;
 
         if (initialPositionSec > 0) {
           player.currentTime = initialPositionSec;
@@ -250,7 +250,7 @@ class NativeAudioService {
           { uri },
           {
             shouldPlay: true,
-            volume: 1.0,
+            volume: getAudioStore()?.getState()?.appVolume ?? 1.0,
             positionMillis: Math.round(initialPositionSec * 1000),
             progressUpdateIntervalMillis: 350,
           },
@@ -338,6 +338,23 @@ class NativeAudioService {
       if (store) store.setState({ isPlaying: true });
     } catch (e) {
       console.warn('[NativeAudioService] resume error:', e);
+    }
+  }
+
+  /**
+   * 🔊 Update output volume cleanly across expo-video / expo-av engines
+   */
+  setVolume(volume: number): void {
+    const safeVol = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 1));
+    try {
+      if (this.videoPlayer) {
+        this.videoPlayer.volume = safeVol;
+      }
+      if (this.sound && typeof this.sound.setVolumeAsync === 'function') {
+        this.sound.setVolumeAsync(safeVol).catch(() => {});
+      }
+    } catch (e) {
+      console.warn('[NativeAudioService] setVolume error:', e);
     }
   }
 

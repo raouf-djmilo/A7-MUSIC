@@ -106,7 +106,7 @@ export async function fetchStudioAlbumArtAsync(
     });
 
     if (matched?.artworkUrl100) {
-      const art = matched.artworkUrl100.replace('100x100bb.jpg', '800x800bb.jpg');
+      const art = matched.artworkUrl100.replace('100x100bb.jpg', '1200x1200bb.jpg');
       if (cacheKey) studioArtworkCache.set(cacheKey, art);
       if (videoId) studioArtworkCache.set(videoId, art);
       if (cleanA && cleanT) studioArtworkCache.set(`${cleanA.toLowerCase()}::${cleanT.toLowerCase()}`, art);
@@ -164,25 +164,25 @@ export const getUniversalStudioArtwork = (
     return clean;
   }
 
-  // 2. YouTube Channel Avatars: upgrade cleanly to strict 1:1 800x800 (preserving -p face-crop when present, else -c)
+  // 2. YouTube Channel Avatars: upgrade cleanly to strict 1:1 1000x1000 (preserving -p face-crop when present, else -c)
   if (clean.includes('yt3.googleusercontent.com') || clean.includes('yt3.ggpht.com')) {
     const hasPortrait = /=w\d+-h\d+[^?&]*-p\b/.test(clean);
     return clean
-      .replace(/=s\d+(-c-k-c0x[0-9a-fA-F]+-no-rj)?[^?&]*/g, '=s800-c-k-c0x00ffffff-no-rj')
-      .replace(/=w\d+-h\d+[^?&]*/g, hasPortrait ? '=w800-h800-p-l90-rj' : '=w800-h800-c-k-c0x00ffffff-no-rj');
+      .replace(/=s\d+(-c-k-c0x[0-9a-fA-F]+-no-rj)?[^?&]*/g, '=s1000-c-k-c0x00ffffff-no-rj')
+      .replace(/=w\d+-h\d+[^?&]*/g, hasPortrait ? '=w1000-h1000-p-l95-rj' : '=w1000-h1000-c-k-c0x00ffffff-no-rj');
   }
 
-  // 3. YouTube Music Official Square Album Covers: crisp & fast 800x800 master
+  // 3. YouTube Music Official Square Album Covers: Retina 3x 1200x1200 master
   if (clean.includes('googleusercontent.com') || clean.includes('ytimg.com/image/')) {
     if (/=w\d+-h\d+[^?&]*/.test(clean)) {
       const hasPortrait = /=w\d+-h\d+[^?&]*-p\b/.test(clean);
-      return clean.replace(/=w\d+-h\d+[^?&]*/, hasPortrait ? '=w800-h800-p-l90-rj' : '=w800-h800-l90-rj');
+      return clean.replace(/=w\d+-h\d+[^?&]*/, hasPortrait ? '=w1200-h1200-p-l95-rj' : '=w1200-h1200-l95-rj');
     }
     if (/=s\d+[^?&]*/.test(clean)) {
-      return clean.replace(/=s\d+[^?&]*/, '=s800-c-k-c0x00ffffff-no-rj');
+      return clean.replace(/=s\d+[^?&]*/, '=s1200-c-k-c0x00ffffff-no-rj');
     }
     const separator = clean.includes('?') ? '&' : '=';
-    return `${clean}${separator}w800-h800-l90-rj`;
+    return `${clean}${separator}w1200-h1200-l95-rj`;
   }
 
   // 4. YouTube Video Thumbnails: keep consistent clean HD thumbnail (16:9 hq720 avoids 4:3 black bars)
@@ -229,11 +229,12 @@ export const getUniversalStudioArtworkSource = (
   const isOfficialYtmSquare =
     Boolean(url && (url.includes('googleusercontent.com') || url.includes('ytimg.com/image/')));
 
-  // 1. Official YouTube Music Square Album Cover (800x800) OR Track's exact cover URL (ensures List === Player parity)
+  // 1. Official YouTube Music Square Album Cover (1200x1200) OR Track's exact YouTube HD cascade
   if (isOfficialYtmSquare && url) {
     pushSource(getUniversalStudioArtwork(url, title, artist, videoId));
   } else if (url && typeof url === 'string' && (url.startsWith('http') || url.startsWith('file://'))) {
     if (resolvedVid && resolvedVid.length >= 8 && url.includes('ytimg.com/vi/')) {
+      pushSource(`https://i.ytimg.com/vi/${resolvedVid}/maxresdefault.jpg`);
       pushSource(`https://i.ytimg.com/vi/${resolvedVid}/hq720.jpg`);
       pushSource(url);
     } else {
@@ -241,8 +242,10 @@ export const getUniversalStudioArtworkSource = (
     }
   }
 
-  // 2. Reliable YouTube Video Thumbnail Fallback (zero black bars -> hqdefault fallback)
+  // 2. Reliable YouTube Video Thumbnail Fallback (1280x720 -> hqdefault fallback)
   if (resolvedVid && resolvedVid.length >= 8) {
+    pushSource(`https://i.ytimg.com/vi/${resolvedVid}/maxresdefault.jpg`);
+    pushSource(`https://i.ytimg.com/vi/${resolvedVid}/hq720.jpg`);
     pushSource(`https://i.ytimg.com/vi/${resolvedVid}/hqdefault.jpg`);
   }
 

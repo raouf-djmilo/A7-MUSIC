@@ -18,5 +18,11 @@ export interface LiquidGlassDiscCardProps {
   virtualIndex: SharedValue<number>;
   onPress: (cardVirtualPos: number) => void;
   isCenter: boolean;
+  isNearCenter: boolean;
+  isLandscape: boolean;
+  cardWidth: number;
+  cardHeight: number;
+  cardSpacing: number;
+  screenWidth: number;
   isPlayingThisTrack: boolean;
 }

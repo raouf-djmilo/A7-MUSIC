@@ -5,8 +5,8 @@ import {
   StyleSheet,
   TouchableOpacity,
   ActivityIndicator,
-  Dimensions,
   Animated,
+  ScrollView,
   Share,
   Modal,
   Pressable,
@@ -14,7 +14,6 @@ import {
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { BlurView } from 'expo-blur';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useTheme } from '../theme/ThemeContext';
@@ -28,6 +27,8 @@ import {
   STUDIO_IMAGE_PROPS,
 } from '../utils/artworkHelper';
 import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
+import { RotationMotionContainer } from '../components/RotationMotionContainer';
+import { useDynamicOrientationMotion } from '../hooks/useDynamicOrientationMotion';
 import { useMiniPlayerBottomGap } from '../hooks/useMiniPlayerBottomGap';
 import { useDockScrollTracker } from '../utils/scrollDockTracker';
 import {
@@ -39,9 +40,6 @@ import { DownloadOptionsModal } from '../features/downloads/components/DownloadO
 import { useNetworkStore } from '../services/networkService';
 import { ToastManager } from '../components/InAppToast';
 import { CircularDownloadProgress } from '../components/CircularDownloadProgress';
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const HERO_COVER_SIZE = Math.min(256, Math.round(SCREEN_WIDTH * 0.64));
 
 type CollectionKind = 'album' | 'single' | 'ep' | 'playlist' | 'mix';
 
@@ -99,12 +97,19 @@ function buildCanonicalCollectionId(
 }
 
 export const AlbumDetailsScreen = ({ route, navigation }: any) => {
-  const insets = useSafeAreaInsets();
+  const { width, height, isLandscape, safeInsets: insets } = useDynamicOrientationMotion();
   const { isDark } = useTheme();
   const miniPlayerBottomGap = useMiniPlayerBottomGap();
   const { onScroll: onDockScroll } = useDockScrollTracker();
   const language = useLanguageStore((s) => s.language);
   const isAr = language === 'ar';
+
+  const heroCoverSize = isLandscape
+    ? Math.min(186, Math.round(height * 0.46))
+    : Math.min(252, Math.round(width * 0.62));
+  const landscapeLeftPaneWidth = Math.min(300, Math.round(width * 0.37));
+  const floatingTopPad = isLandscape ? Math.max(insets.top, 8) : insets.top + 8;
+  const floatingHorizPad = isLandscape ? Math.max(insets.horizontalEdge, 20) : 16;
 
   const rowDirection = isAr ? 'row-reverse' : 'row';
   const textAlign = isAr ? 'right' : 'left';
@@ -511,6 +516,364 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
     return parts.join(' • ');
   }, [collectionType, displayYear, typeLabel, tracks.length, isAr]);
 
+  const isCompactAlbumList =
+    collectionType === 'album' || collectionType === 'single' || collectionType === 'ep';
+
+  const heroContentNode = (
+    <View
+      style={[
+        styles.heroContainer,
+        isLandscape && {
+          width: landscapeLeftPaneWidth,
+          paddingHorizontal: 14,
+          paddingBottom: 12,
+          justifyContent: 'center',
+        },
+      ]}
+    >
+      <Animated.View
+        style={[
+          styles.coverShadowBox,
+          {
+            width: heroCoverSize,
+            height: heroCoverSize,
+            marginBottom: isLandscape ? 12 : 20,
+            transform: [{ scale: isLandscape ? 1 : heroScale }],
+            shadowColor: '#000',
+            shadowOpacity: isDark ? 0.45 : 0.2,
+            borderColor: uiColors.coverBorder,
+          },
+        ]}
+      >
+        {studioCoverUri ? (
+          <Image
+            source={heroArtSource}
+            style={styles.heroCoverImg}
+            {...STUDIO_IMAGE_PROPS}
+          />
+        ) : (
+          <LinearGradient
+            colors={[atmosphericTint.accent, '#1E293B']}
+            style={[styles.heroCoverImg, styles.coverPlaceholder]}
+          >
+            <Ionicons name="musical-notes" size={isLandscape ? 48 : 64} color="#FFFFFF" />
+          </LinearGradient>
+        )}
+      </Animated.View>
+
+      <Text
+        style={[
+          styles.heroTitle,
+          isLandscape && { fontSize: 18 },
+          { color: uiColors.primaryText, writingDirection },
+        ]}
+        numberOfLines={2}
+      >
+        {displayTitle}
+      </Text>
+
+      <TouchableOpacity
+        disabled={!canOpenArtistProfile}
+        onPress={handleOpenArtist}
+        activeOpacity={0.7}
+        style={styles.artistLinkBtn}
+      >
+        <Text
+          style={[
+            styles.heroArtist,
+            isLandscape && { fontSize: 15 },
+            {
+              color: uiColors.secondaryText,
+              writingDirection,
+            },
+          ]}
+          numberOfLines={1}
+        >
+          {displayArtist}
+        </Text>
+      </TouchableOpacity>
+
+      <Text
+        style={[
+          styles.heroMeta,
+          isLandscape && { marginBottom: 12, fontSize: 12 },
+          { color: uiColors.mutedText, writingDirection },
+        ]}
+        numberOfLines={1}
+      >
+        {subtitleMeta}
+      </Text>
+
+      {/* ── 3-Button Apple Music Control Row: [ Shuffle ] [ ▶ Play ] [ + ] ── */}
+      <View style={[styles.actionsRow, { flexDirection: rowDirection }]}>
+        <TouchableOpacity
+          onPress={handleShufflePlay}
+          disabled={tracks.length === 0}
+          activeOpacity={0.8}
+        >
+          <LiquidGlassSurface
+            glassStyle="regular"
+            isDark={isDark}
+            isInteractive
+            borderRadius={24}
+            style={[
+              styles.roundActionBtn,
+              isLandscape && { width: 42, height: 42, borderRadius: 21 },
+              {
+                backgroundColor: uiColors.glassBtnBg,
+                borderColor: uiColors.glassBtnBorder,
+              },
+            ]}
+          >
+            <Ionicons name="shuffle" size={isLandscape ? 19 : 22} color={uiColors.primaryText} />
+          </LiquidGlassSurface>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          onPress={handlePlayAll}
+          disabled={tracks.length === 0}
+          activeOpacity={0.85}
+          style={[
+            styles.playMainPill,
+            isLandscape && { height: 42, borderRadius: 21 },
+            {
+              flexDirection: rowDirection,
+              backgroundColor: uiColors.playPillBg,
+              opacity: tracks.length === 0 ? 0.5 : 1,
+            },
+          ]}
+        >
+          <Ionicons
+            name={isCollectionCurrentlyActive && isPlaying ? 'pause' : 'play'}
+            size={isLandscape ? 17 : 20}
+            color={uiColors.playPillText}
+          />
+          <Text style={[styles.playMainText, isLandscape && { fontSize: 14.5 }, { color: uiColors.playPillText }]}>
+            {isCollectionCurrentlyActive && isPlaying
+              ? isAr
+                ? 'إيقاف'
+                : 'Pause'
+              : isAr
+              ? 'تشغيل'
+              : 'Play'}
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity onPress={handleToggleLibrarySave} activeOpacity={0.8}>
+          <LiquidGlassSurface
+            glassStyle="regular"
+            isDark={isDark}
+            isInteractive
+            borderRadius={24}
+            style={[
+              styles.roundActionBtn,
+              isLandscape && { width: 42, height: 42, borderRadius: 21 },
+              {
+                backgroundColor: isSavedInLibrary
+                  ? uiColors.savedAccentBg
+                  : uiColors.glassBtnBg,
+                borderColor: isSavedInLibrary
+                  ? uiColors.primaryText
+                  : uiColors.glassBtnBorder,
+              },
+            ]}
+          >
+            <Ionicons
+              name={isSavedInLibrary ? 'checkmark' : 'add'}
+              size={isLandscape ? 21 : 24}
+              color={uiColors.primaryText}
+            />
+          </LiquidGlassSurface>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+
+  const trackListContentNode =
+    loading && tracks.length === 0 ? (
+      <View style={styles.loadingState}>
+        <ActivityIndicator size="large" color={uiColors.primaryText} />
+        <Text style={[styles.loadingLabel, { color: uiColors.mutedText }]}>
+          {isAr ? 'جاري جلب المقاطع...' : 'Loading tracks...'}
+        </Text>
+      </View>
+    ) : tracks.length === 0 ? (
+      <View style={styles.emptyState}>
+        <Ionicons name="musical-notes-outline" size={38} color={uiColors.mutedText} />
+        <Text style={[styles.emptyLabel, { color: uiColors.secondaryText }]}>
+          {isAr ? 'لا توجد مقاطع متاحة حالياً' : 'No tracks available'}
+        </Text>
+      </View>
+    ) : (
+      <View style={styles.trackListContainer}>
+        <View style={[styles.hairlineDivider, { backgroundColor: uiColors.divider }]} />
+        {tracks.map((tr, idx) => {
+          const isCurrent = currentTrack?.videoId === tr.videoId;
+          const prefersAlbumCover =
+            collectionType === 'album' &&
+            Boolean(studioCoverUri) &&
+            (!tr.thumbnail || tr.thumbnail.includes('/hqdefault.jpg')) &&
+            displayCoverRaw.includes('googleusercontent.com');
+
+          const rowCoverUri = prefersAlbumCover ? studioCoverUri : tr.thumbnail || displayCoverRaw;
+          const rowCoverSource = getUniversalStudioArtworkSource(
+            rowCoverUri,
+            tr.title,
+            tr.artist || displayArtist,
+            tr.videoId
+          );
+
+          const showSubArtist =
+            tr.artist &&
+            tr.artist.toLowerCase().trim() !== displayArtist.toLowerCase().trim();
+          const durationText = formatDuration(tr.duration);
+          const subLine = showSubArtist
+            ? `${tr.artist} • ${durationText}`
+            : !isCompactAlbumList
+              ? durationText
+              : '';
+
+          const rowDlState = activeDownloads[tr.videoId];
+          const isRowDownloading =
+            rowDlState?.status === 'probing' || rowDlState?.status === 'downloading';
+          const isRowDownloaded = downloadedTracks.some((d) => d.videoId === tr.videoId);
+          const dividerIndent = isCompactAlbumList ? 51 : 98;
+
+          return (
+            <View key={`${tr.videoId}-${idx}`}>
+              <TouchableOpacity
+                activeOpacity={0.72}
+                onPress={() => handlePlayTrack(idx)}
+                style={[
+                  styles.trackRow,
+                  {
+                    flexDirection: rowDirection,
+                    backgroundColor: isCurrent ? uiColors.activeRowBg : 'transparent',
+                    minHeight: isCompactAlbumList ? 54 : 62,
+                  },
+                ]}
+              >
+                {/* Index / Active Playing Icon */}
+                <View style={styles.indexCol}>
+                  {isCurrent ? (
+                    <Ionicons
+                      name={isPlaying ? 'volume-high' : 'pause'}
+                      size={15}
+                      color={isDark ? '#FFFFFF' : '#0F172A'}
+                    />
+                  ) : (
+                    <Text style={[styles.trackNumber, { color: uiColors.mutedText }]}>
+                      {idx + 1}
+                    </Text>
+                  )}
+                </View>
+
+                {/* Show square track cover thumbnail for Playlists & Mixes (pure numbers for Albums like Apple Music) */}
+                {!isCompactAlbumList && (
+                  <Image
+                    source={rowCoverSource}
+                    style={[
+                      styles.trackCoverThumb,
+                      { borderColor: uiColors.coverBorder },
+                    ]}
+                    {...STUDIO_IMAGE_PROPS}
+                  />
+                )}
+
+                {/* Title & Optional Subtitle */}
+                <View style={styles.trackTextCol}>
+                  <Text
+                    style={[
+                      styles.trackTitle,
+                      {
+                        color: uiColors.primaryText,
+                        fontWeight: isCurrent ? '700' : '600',
+                        textAlign,
+                        writingDirection,
+                      },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {tr.title}
+                  </Text>
+                  {Boolean(subLine) && (
+                    <Text
+                      style={[
+                        styles.trackSub,
+                        {
+                          color: uiColors.secondaryText,
+                          textAlign,
+                          writingDirection,
+                        },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {subLine}
+                    </Text>
+                  )}
+                </View>
+
+                {(isRowDownloading || isRowDownloaded) && (
+                  <View style={styles.rowIconBtn}>
+                    <CircularDownloadProgress
+                      status={
+                        isRowDownloading
+                          ? ((rowDlState?.status as 'probing' | 'downloading') || 'downloading')
+                          : 'completed'
+                      }
+                      progress={rowDlState?.progress || 0}
+                      size={18}
+                      activeColor="#0A84FF"
+                      completedColor="#30D158"
+                      trackColor={isDark ? 'rgba(255,255,255,0.22)' : 'rgba(15,23,42,0.16)'}
+                    />
+                  </View>
+                )}
+
+                <TouchableOpacity
+                  onPress={() => {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    setSelectedTrackMenu(tr);
+                  }}
+                  hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+                  style={styles.rowIconBtn}
+                >
+                  <Ionicons
+                    name="ellipsis-horizontal"
+                    size={18}
+                    color={uiColors.mutedText}
+                  />
+                </TouchableOpacity>
+              </TouchableOpacity>
+
+              <View
+                style={[
+                  styles.rowHairline,
+                  isAr
+                    ? { marginRight: dividerIndent, marginLeft: 18 }
+                    : { marginLeft: dividerIndent, marginRight: 18 },
+                  { backgroundColor: uiColors.divider },
+                ]}
+              />
+            </View>
+          );
+        })}
+
+        <View style={[styles.footerSummary, { alignItems: isAr ? 'flex-end' : 'flex-start' }]}>
+          {Boolean(displayYear) && (
+            <Text style={[styles.footerText, { color: uiColors.mutedText, writingDirection }]}>
+              {displayYear}
+            </Text>
+          )}
+          <Text style={[styles.footerText, { color: uiColors.mutedText, writingDirection }]}>
+            {isAr
+              ? `${tracks.length} أغاني، ${totalMinutes} دقيقة`
+              : `${tracks.length} songs, ${totalMinutes} minutes`}
+          </Text>
+        </View>
+      </View>
+    );
+
   return (
     <View style={[styles.container, { backgroundColor: uiColors.baseBg }]}>
       {/* ── Full-Screen Adaptive Cover-Tinted Backdrop ── */}
@@ -524,7 +887,6 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
           />
         ) : null}
 
-        {/* Subtle atmospheric hue wash so even pure black/monochrome covers gain tonal richness */}
         <LinearGradient
           colors={[atmosphericTint.top, atmosphericTint.mid, atmosphericTint.bottom]}
           start={{ x: 0.2, y: 0 }}
@@ -532,7 +894,6 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
           style={[StyleSheet.absoluteFill, { opacity: studioCoverUri ? (isDark ? 0.26 : 0.16) : 0.95 }]}
         />
 
-        {/* WCAG Contrast-Safe Veil ensuring crisp text legibility on BOTH white & dark covers in Light/Dark Mode */}
         <LinearGradient
           colors={[uiColors.scrimTop, uiColors.scrimMid, uiColors.scrimBottom]}
           locations={[0, 0.45, 1]}
@@ -544,39 +905,47 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
       <View
         style={[
           styles.floatingHeader,
-          { paddingTop: insets.top + 8, flexDirection: rowDirection },
+          {
+            paddingTop: floatingTopPad,
+            paddingHorizontal: floatingHorizPad,
+            flexDirection: rowDirection,
+          },
         ]}
         pointerEvents="box-none"
       >
-        {/* Blurred sticky title strip revealed while scrolling */}
-        <Animated.View
-          style={[
-            StyleSheet.absoluteFill,
-            { opacity: stickyOpacity, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: uiColors.divider },
-          ]}
-          pointerEvents="none"
-        >
-          <BlurView
-            intensity={isDark ? 65 : 80}
-            tint={isDark ? 'dark' : 'light'}
-            style={[StyleSheet.absoluteFill, { backgroundColor: uiColors.stickyBarBg }]}
-          />
-          <View
-            style={{
-              flex: 1,
-              justifyContent: 'flex-end',
-              alignItems: 'center',
-              paddingBottom: 14,
-              paddingHorizontal: 112,
-            }}
+        {!isLandscape && (
+          <Animated.View
+            style={[
+              StyleSheet.absoluteFill,
+              {
+                opacity: stickyOpacity,
+                borderBottomWidth: StyleSheet.hairlineWidth,
+                borderBottomColor: uiColors.divider,
+              },
+            ]}
+            pointerEvents="none"
           >
-            <Text style={[styles.stickyTitle, { color: uiColors.primaryText }]} numberOfLines={1}>
-              {displayTitle}
-            </Text>
-          </View>
-        </Animated.View>
+            <BlurView
+              intensity={isDark ? 65 : 80}
+              tint={isDark ? 'dark' : 'light'}
+              style={[StyleSheet.absoluteFill, { backgroundColor: uiColors.stickyBarBg }]}
+            />
+            <View
+              style={{
+                flex: 1,
+                justifyContent: 'flex-end',
+                alignItems: 'center',
+                paddingBottom: 14,
+                paddingHorizontal: 112,
+              }}
+            >
+              <Text style={[styles.stickyTitle, { color: uiColors.primaryText }]} numberOfLines={1}>
+                {displayTitle}
+              </Text>
+            </View>
+          </Animated.View>
+        )}
 
-        {/* Back Circle */}
         <TouchableOpacity
           onPress={() => {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -605,7 +974,6 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
           </LiquidGlassSurface>
         </TouchableOpacity>
 
-        {/* Combined [Share | ...] Pill (Apple Music Liquid Glass Style) */}
         <LiquidGlassSurface
           glassStyle="regular"
           isDark={isDark}
@@ -637,359 +1005,49 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
         </LiquidGlassSurface>
       </View>
 
-      {/* ── Main Scrollable Album / Playlist / Mix Content ── */}
-      <Animated.ScrollView
-        showsVerticalScrollIndicator={false}
-        scrollEventThrottle={16}
-        onScroll={Animated.event(
-          [{ nativeEvent: { contentOffset: { y: scrollY } } }],
-          { useNativeDriver: false, listener: onDockScroll }
-        )}
-        contentContainerStyle={{
-          paddingTop: insets.top + 66,
-          paddingBottom: miniPlayerBottomGap + 36,
-        }}
-      >
-        {/* ── Hero Cover + Metadata + 3 Actions ── */}
-        <View style={styles.heroContainer}>
-          <Animated.View
+      {/* ── Main Content wrapped with 120fps Rotation Motion ── */}
+      <RotationMotionContainer>
+        {isLandscape ? (
+          <View
             style={[
-              styles.coverShadowBox,
+              styles.landscapeSplit,
               {
-                transform: [{ scale: heroScale }],
-                shadowColor: '#000',
-                shadowOpacity: isDark ? 0.45 : 0.2,
-                borderColor: uiColors.coverBorder,
+                flexDirection: rowDirection,
+                paddingTop: floatingTopPad + 42,
+                paddingHorizontal: Math.max(insets.horizontalEdge, 16),
+                paddingBottom: miniPlayerBottomGap + 12,
               },
             ]}
           >
-            {studioCoverUri ? (
-              <Image
-                source={heroArtSource}
-                style={styles.heroCoverImg}
-                {...STUDIO_IMAGE_PROPS}
-              />
-            ) : (
-              <LinearGradient
-                colors={[atmosphericTint.accent, '#1E293B']}
-                style={[styles.heroCoverImg, styles.coverPlaceholder]}
-              >
-                <Ionicons name="musical-notes" size={64} color="#FFFFFF" />
-              </LinearGradient>
-            )}
-          </Animated.View>
-
-          <Text
-            style={[styles.heroTitle, { color: uiColors.primaryText, writingDirection }]}
-            numberOfLines={2}
-          >
-            {displayTitle}
-          </Text>
-
-          <TouchableOpacity
-            disabled={!canOpenArtistProfile}
-            onPress={handleOpenArtist}
-            activeOpacity={0.7}
-            style={styles.artistLinkBtn}
-          >
-            <Text
-              style={[
-                styles.heroArtist,
-                {
-                  color: uiColors.secondaryText,
-                  writingDirection,
-                },
-              ]}
-              numberOfLines={1}
+            <View style={styles.landscapeHeroCol}>{heroContentNode}</View>
+            <ScrollView
+              style={styles.landscapeTracksCol}
+              showsVerticalScrollIndicator={false}
+              scrollEventThrottle={16}
+              onScroll={onDockScroll}
+              contentContainerStyle={{ paddingBottom: 24 }}
             >
-              {displayArtist}
-            </Text>
-          </TouchableOpacity>
-
-          <Text
-            style={[styles.heroMeta, { color: uiColors.mutedText, writingDirection }]}
-            numberOfLines={1}
-          >
-            {subtitleMeta}
-          </Text>
-
-          {/* ── 3-Button Apple Music Control Row: [ Shuffle ] [ ▶ Play ] [ + ] ── */}
-          <View style={[styles.actionsRow, { flexDirection: rowDirection }]}>
-            <TouchableOpacity
-              onPress={handleShufflePlay}
-              disabled={tracks.length === 0}
-              activeOpacity={0.8}
-            >
-              <LiquidGlassSurface
-                glassStyle="regular"
-                isDark={isDark}
-                isInteractive
-                borderRadius={24}
-                style={[
-                  styles.roundActionBtn,
-                  {
-                    backgroundColor: uiColors.glassBtnBg,
-                    borderColor: uiColors.glassBtnBorder,
-                  },
-                ]}
-              >
-                <Ionicons name="shuffle" size={22} color={uiColors.primaryText} />
-              </LiquidGlassSurface>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              onPress={handlePlayAll}
-              disabled={tracks.length === 0}
-              activeOpacity={0.85}
-              style={[
-                styles.playMainPill,
-                {
-                  flexDirection: rowDirection,
-                  backgroundColor: uiColors.playPillBg,
-                  opacity: tracks.length === 0 ? 0.5 : 1,
-                },
-              ]}
-            >
-              <Ionicons
-                name={isCollectionCurrentlyActive && isPlaying ? 'pause' : 'play'}
-                size={20}
-                color={uiColors.playPillText}
-              />
-              <Text style={[styles.playMainText, { color: uiColors.playPillText }]}>
-                {isCollectionCurrentlyActive && isPlaying
-                  ? isAr
-                    ? 'إيقاف'
-                    : 'Pause'
-                  : isAr
-                  ? 'تشغيل'
-                  : 'Play'}
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity onPress={handleToggleLibrarySave} activeOpacity={0.8}>
-              <LiquidGlassSurface
-                glassStyle="regular"
-                isDark={isDark}
-                isInteractive
-                borderRadius={24}
-                style={[
-                  styles.roundActionBtn,
-                  {
-                    backgroundColor: isSavedInLibrary
-                      ? uiColors.savedAccentBg
-                      : uiColors.glassBtnBg,
-                    borderColor: isSavedInLibrary
-                      ? uiColors.primaryText
-                      : uiColors.glassBtnBorder,
-                  },
-                ]}
-              >
-                <Ionicons
-                  name={isSavedInLibrary ? 'checkmark' : 'add'}
-                  size={24}
-                  color={uiColors.primaryText}
-                />
-              </LiquidGlassSurface>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* ── Track List (Thin Hairline Dividers + Track Cover Thumbnails) ── */}
-        {loading && tracks.length === 0 ? (
-          <View style={styles.loadingState}>
-            <ActivityIndicator size="large" color={uiColors.primaryText} />
-            <Text style={[styles.loadingLabel, { color: uiColors.mutedText }]}>
-              {isAr ? 'جاري جلب المقاطع...' : 'Loading tracks...'}
-            </Text>
-          </View>
-        ) : tracks.length === 0 ? (
-          <View style={styles.emptyState}>
-            <Ionicons name="musical-notes-outline" size={38} color={uiColors.mutedText} />
-            <Text style={[styles.emptyLabel, { color: uiColors.secondaryText }]}>
-              {isAr ? 'لا توجد مقاطع متاحة حالياً' : 'No tracks available'}
-            </Text>
+              {trackListContentNode}
+            </ScrollView>
           </View>
         ) : (
-          <View style={styles.trackListContainer}>
-            <View style={[styles.hairlineDivider, { backgroundColor: uiColors.divider }]} />
-            {tracks.map((tr, idx) => {
-              const isCurrent = currentTrack?.videoId === tr.videoId;
-              const isLiked = likedTrackIds.includes(tr.videoId);
-
-              // Preserve each track's unique cover; use album studio cover when an official album track returns blank/16:9 generic YT thumb
-              const prefersAlbumCover =
-                collectionType === 'album' &&
-                Boolean(studioCoverUri) &&
-                (!tr.thumbnail || tr.thumbnail.includes('/hqdefault.jpg')) &&
-                displayCoverRaw.includes('googleusercontent.com');
-
-              const rowCoverUri = prefersAlbumCover ? studioCoverUri : tr.thumbnail || displayCoverRaw;
-              const rowCoverSource = getUniversalStudioArtworkSource(
-                rowCoverUri,
-                tr.title,
-                tr.artist || displayArtist,
-                tr.videoId
-              );
-
-              const showSubArtist =
-                tr.artist &&
-                tr.artist.toLowerCase().trim() !== displayArtist.toLowerCase().trim();
-              const durationText = formatDuration(tr.duration);
-              const subLine = showSubArtist
-                ? `${tr.artist} • ${durationText}`
-                : durationText;
-
-              const rowDlState = activeDownloads[tr.videoId];
-              const isRowDownloading =
-                rowDlState?.status === 'probing' || rowDlState?.status === 'downloading';
-              const isRowDownloaded = downloadedTracks.some((d) => d.videoId === tr.videoId);
-
-              return (
-                <View key={`${tr.videoId}-${idx}`}>
-                  <TouchableOpacity
-                    activeOpacity={0.72}
-                    onPress={() => handlePlayTrack(idx)}
-                    style={[
-                      styles.trackRow,
-                      {
-                        flexDirection: rowDirection,
-                        backgroundColor: isCurrent ? uiColors.activeRowBg : 'transparent',
-                      },
-                    ]}
-                  >
-                    {/* Index / Active Playing Icon */}
-                    <View style={styles.indexCol}>
-                      {isCurrent ? (
-                        <Ionicons
-                          name={isPlaying ? 'volume-high' : 'pause'}
-                          size={15}
-                          color={isDark ? '#FFFFFF' : '#0F172A'}
-                        />
-                      ) : (
-                        <Text style={[styles.trackNumber, { color: uiColors.mutedText }]}>
-                          {idx + 1}
-                        </Text>
-                      )}
-                    </View>
-
-                    {/* Track Square Cover Artwork */}
-                    <Image
-                      source={rowCoverSource}
-                      style={[
-                        styles.trackCoverThumb,
-                        { borderColor: uiColors.coverBorder },
-                      ]}
-                      {...STUDIO_IMAGE_PROPS}
-                    />
-
-                    {/* Title & Subtitle */}
-                    <View style={styles.trackTextCol}>
-                      <Text
-                        style={[
-                          styles.trackTitle,
-                          {
-                            color: uiColors.primaryText,
-                            fontWeight: isCurrent ? '700' : '600',
-                            textAlign,
-                            writingDirection,
-                          },
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {tr.title}
-                      </Text>
-                      <Text
-                        style={[
-                          styles.trackSub,
-                          {
-                            color: uiColors.secondaryText,
-                            textAlign,
-                            writingDirection,
-                          },
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {subLine}
-                      </Text>
-                    </View>
-
-                    {/* Quick Download Progress Ring + Favorite Heart + Options Menu (...) */}
-                    {(isRowDownloading || isRowDownloaded) && (
-                      <View style={styles.rowIconBtn}>
-                        <CircularDownloadProgress
-                          status={
-                            isRowDownloading
-                              ? ((rowDlState?.status as 'probing' | 'downloading') || 'downloading')
-                              : 'completed'
-                          }
-                          progress={rowDlState?.progress || 0}
-                          size={18}
-                          activeColor="#0A84FF"
-                          completedColor="#30D158"
-                          trackColor={isDark ? 'rgba(255,255,255,0.22)' : 'rgba(15,23,42,0.16)'}
-                        />
-                      </View>
-                    )}
-
-                    <TouchableOpacity
-                      onPress={() => {
-                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                        toggleLike(tr);
-                      }}
-                      hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
-                      style={styles.rowIconBtn}
-                    >
-                      <Ionicons
-                        name={isLiked ? 'heart' : 'heart-outline'}
-                        size={18}
-                        color={isLiked ? '#FB7185' : uiColors.mutedText}
-                      />
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      onPress={() => {
-                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                        setSelectedTrackMenu(tr);
-                      }}
-                      hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
-                      style={styles.rowIconBtn}
-                    >
-                      <Ionicons
-                        name="ellipsis-horizontal"
-                        size={18}
-                        color={uiColors.mutedText}
-                      />
-                    </TouchableOpacity>
-                  </TouchableOpacity>
-
-                  {/* Thin Hairline Divider Between Songs */}
-                  <View
-                    style={[
-                      styles.rowHairline,
-                      isAr ? { marginRight: 51, marginLeft: 18 } : { marginLeft: 51, marginRight: 18 },
-                      { backgroundColor: uiColors.divider },
-                    ]}
-                  />
-                </View>
-              );
-            })}
-
-            {/* Clean Apple Music Footer Metadata (Zero Promo / Zero Worldwide / Zero Store Links) */}
-            <View style={[styles.footerSummary, { alignItems: isAr ? 'flex-end' : 'flex-start' }]}>
-              {Boolean(displayYear) && (
-                <Text style={[styles.footerText, { color: uiColors.mutedText, writingDirection }]}>
-                  {displayYear}
-                </Text>
-              )}
-              <Text style={[styles.footerText, { color: uiColors.mutedText, writingDirection }]}>
-                {isAr
-                  ? `${tracks.length} أغاني، ${totalMinutes} دقيقة`
-                  : `${tracks.length} songs, ${totalMinutes} minutes`}
-              </Text>
-            </View>
-          </View>
+          <Animated.ScrollView
+            showsVerticalScrollIndicator={false}
+            scrollEventThrottle={16}
+            onScroll={Animated.event(
+              [{ nativeEvent: { contentOffset: { y: scrollY } } }],
+              { useNativeDriver: false, listener: onDockScroll }
+            )}
+            contentContainerStyle={{
+              paddingTop: insets.top + 66,
+              paddingBottom: miniPlayerBottomGap + 36,
+            }}
+          >
+            {heroContentNode}
+            {trackListContentNode}
+          </Animated.ScrollView>
         )}
-      </Animated.ScrollView>
+      </RotationMotionContainer>
 
       {/* ── Feedback Toast Pill ── */}
       {Boolean(saveToast) && (
@@ -1017,6 +1075,7 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
         visible={actionSheetOpen}
         transparent
         animationType="fade"
+        supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
         onRequestClose={() => setActionSheetOpen(false)}
       >
         <Pressable style={styles.modalBackdrop} onPress={() => setActionSheetOpen(false)}>
@@ -1025,6 +1084,9 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
             style={[
               styles.sheetCard,
               {
+                maxWidth: isLandscape ? 460 : undefined,
+                width: isLandscape ? '86%' : '100%',
+                alignSelf: isLandscape ? 'center' : 'stretch',
                 backgroundColor: uiColors.sheetBg,
                 borderColor: uiColors.glassBtnBorder,
                 paddingBottom: insets.bottom + 18,
@@ -1117,6 +1179,7 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
         visible={selectedTrackMenu !== null}
         transparent
         animationType="fade"
+        supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
         onRequestClose={() => setSelectedTrackMenu(null)}
       >
         <Pressable style={styles.modalBackdrop} onPress={() => setSelectedTrackMenu(null)}>
@@ -1126,6 +1189,9 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
               style={[
                 styles.sheetCard,
                 {
+                  maxWidth: isLandscape ? 460 : undefined,
+                  width: isLandscape ? '86%' : '100%',
+                  alignSelf: isLandscape ? 'center' : 'stretch',
                   backgroundColor: uiColors.sheetBg,
                   borderColor: uiColors.glassBtnBorder,
                   paddingBottom: insets.bottom + 18,
@@ -1303,6 +1369,7 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
               });
             })
             .catch((err: any) => {
+              if (err?.isPaused || err?.isCancelled) return;
               ToastManager.show({
                 title: isAr ? 'تعذر التنزيل' : 'Download Failed',
                 subtitle: err?.message || '',
@@ -1372,14 +1439,25 @@ const styles = StyleSheet.create({
     width: StyleSheet.hairlineWidth,
     height: 18,
   },
+  landscapeSplit: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 20,
+  },
+  landscapeHeroCol: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  landscapeTracksCol: {
+    flex: 1,
+    height: '100%',
+  },
   heroContainer: {
     alignItems: 'center',
     paddingHorizontal: 22,
     paddingBottom: 22,
   },
   coverShadowBox: {
-    width: HERO_COVER_SIZE,
-    height: HERO_COVER_SIZE,
     borderRadius: 16,
     borderWidth: 1,
     overflow: 'hidden',

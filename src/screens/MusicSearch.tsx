@@ -18,7 +18,6 @@ import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '../providers/AuthProvider';
 import { useAudioStore } from '../store/useAudioStore';
@@ -45,6 +44,7 @@ import {
 } from '../utils/artworkHelper';
 import { addToSearchHistory, cleanSearchHistory } from '../features/music/engines/searchHistory.engine';
 import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
+import { LiquidTabHeader } from '../components/LiquidTabHeader';
 import { useDockScrollTracker } from '../utils/scrollDockTracker';
 import { ShortsReelsModal } from '../components/ShortsReelsModal';
 import { YouTubeShortWebView, YouTubeShortWebViewHandle } from '../components/YouTubeShortWebView';
@@ -192,7 +192,6 @@ const LiquidGlassAccountBadge: React.FC<{
 
 export const MusicSearch = ({ route }: any) => {
   const navigation = useNavigation<any>();
-  const insets = useSafeAreaInsets();
   const isScreenFocused = useIsFocused();
   const { isDark } = useTheme();
   const language = useLanguageStore((s) => s.language);
@@ -883,8 +882,10 @@ export const MusicSearch = ({ route }: any) => {
         />
       </View>
 
-      {/* ── Top Liquid Glass Search Bar ── */}
-      <View style={[styles.header, { paddingTop: insets.top + 10 }]}>
+      {/* ── Unified Tab Header + Top Liquid Glass Search Bar ── */}
+      <LiquidTabHeader title={isAr ? 'بحث' : 'Search'} bottomPadding={10} />
+
+      <View style={[styles.header, { paddingTop: 2 }]}>
         <LiquidGlassSurface
           glassStyle="regular"
           isDark={isDark}

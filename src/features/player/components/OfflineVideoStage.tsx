@@ -30,6 +30,7 @@ interface OfflineVideoStageProps {
   fullscreenHeight: number;
   cardWidth: number;
   cardVideoHeight: number;
+  squareStageTop?: number;
   normalStageTop: number;
   normalVideoLeft: number;
   sheetTranslateY: SharedValue<number>;
@@ -55,6 +56,7 @@ export const OfflineVideoStage: React.FC<OfflineVideoStageProps> = ({
   fullscreenHeight,
   cardWidth,
   cardVideoHeight,
+  squareStageTop,
   normalStageTop,
   normalVideoLeft,
   sheetTranslateY,
@@ -191,17 +193,19 @@ export const OfflineVideoStage: React.FC<OfflineVideoStageProps> = ({
   // 1. Offline Audio Missing Card (User downloaded Video Only and switched to Music mode offline)
   if (showOfflineAudioMissingCard) {
     const coverUri = downloadedTrack?.artworkLocalUri || track.thumbnail || undefined;
+    const resolvedSquareTop =
+      squareStageTop ?? Math.max(0, normalStageTop - Math.round((cardWidth - cardVideoHeight) / 2));
     return (
       <Animated.View
         style={[
           animatedFollowSheetStyle,
           {
             position: 'absolute',
-            top: normalStageTop,
+            top: resolvedSquareTop,
             left: normalVideoLeft,
             width: cardWidth,
             height: cardWidth,
-            borderRadius: 18,
+            borderRadius: 14,
             overflow: 'hidden',
             zIndex: 100002,
           },
@@ -219,7 +223,7 @@ export const OfflineVideoStage: React.FC<OfflineVideoStageProps> = ({
           glassStyle="regular"
           isDark={true}
           isInteractive={false}
-          borderRadius={18}
+          borderRadius={14}
           tintColor="rgba(12, 16, 24, 0.72)"
           style={styles.promptCard}
         >
@@ -275,7 +279,7 @@ export const OfflineVideoStage: React.FC<OfflineVideoStageProps> = ({
             left: normalVideoLeft,
             width: cardWidth,
             height: cardVideoHeight,
-            borderRadius: 16,
+            borderRadius: 14,
             overflow: 'hidden',
             zIndex: 100002,
           },
@@ -285,7 +289,7 @@ export const OfflineVideoStage: React.FC<OfflineVideoStageProps> = ({
           glassStyle="regular"
           isDark={true}
           isInteractive={false}
-          borderRadius={16}
+          borderRadius={14}
           tintColor="rgba(12, 16, 24, 0.78)"
           style={styles.promptCard}
         >
@@ -339,9 +343,11 @@ export const OfflineVideoStage: React.FC<OfflineVideoStageProps> = ({
         left: normalVideoLeft,
         width: cardWidth,
         height: cardVideoHeight,
-        borderRadius: 16,
+        borderRadius: 14,
         overflow: 'hidden' as const,
         backgroundColor: '#000000',
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: 'rgba(255, 255, 255, 0.16)',
         zIndex: 100002,
         elevation: 20,
       };

@@ -1,0 +1,6 @@
+{
+  "name": "a7-system-audio",
+  "version": "1.0.0",
+  "description": "Native iOS system volume (MPVolumeView) and AirPlay/Bluetooth audio route picker (AVRoutePickerView) module for A7 MUSIC.",
+  "main": "index.js"
+}

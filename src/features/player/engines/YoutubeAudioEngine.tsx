@@ -238,6 +238,7 @@ const ALL_FRAMES_BRIDGE_SCRIPT = `
     var activeMeta = null;
     var activeFitMode = 'contain';
     var bgAudioAllowed = true;
+    var desiredVolumePct = 100;
     var lastSubState = {
       videoPaused: null,
       userPaused: false,
@@ -311,7 +312,7 @@ const ALL_FRAMES_BRIDGE_SCRIPT = `
           if (isPlayerApiAvailable()) {
             try {
               player.unMute();
-              player.setVolume(100);
+              player.setVolume(desiredVolumePct);
               player.playVideo();
             } catch (e) {}
           }
@@ -329,7 +330,7 @@ const ALL_FRAMES_BRIDGE_SCRIPT = `
                 var curSt = typeof player.getPlayerState === 'function' ? player.getPlayerState() : -1;
                 if (curSt !== 1 && curSt !== 3) {
                   player.unMute();
-                  player.setVolume(100);
+                  player.setVolume(desiredVolumePct);
                   player.playVideo();
                 }
               } catch (e) {}
@@ -387,7 +388,7 @@ const ALL_FRAMES_BRIDGE_SCRIPT = `
         if (!isPlayerApiAvailable()) return false;
         try {
           player.unMute();
-          player.setVolume(100);
+          player.setVolume(desiredVolumePct);
           var curVid = '';
           try {
             var vd = player.getVideoData && player.getVideoData();
@@ -433,7 +434,7 @@ const ALL_FRAMES_BRIDGE_SCRIPT = `
               return;
             }
             player.unMute();
-            player.setVolume(100);
+            player.setVolume(desiredVolumePct);
             if ((st === -1 || st === 5) && activeDesired && activeDesired.videoId) {
               player.loadVideoById({
                 videoId: activeDesired.videoId,
@@ -461,6 +462,23 @@ const ALL_FRAMES_BRIDGE_SCRIPT = `
         if (activeDesired) activeDesired.startSec = s;
         if (isPlayerApiAvailable() && typeof player.seekTo === 'function') {
           try { player.seekTo(s, true); } catch (e) {}
+        }
+      },
+
+      setVolume: function (pct) {
+        var v = Math.max(0, Math.min(100, Math.round(Number(pct))));
+        desiredVolumePct = v;
+        if (isPlayerApiAvailable()) {
+          try {
+            if (v <= 2 && typeof player.mute === 'function') {
+              player.mute();
+            } else if (typeof player.unMute === 'function') {
+              player.unMute();
+            }
+            if (typeof player.setVolume === 'function') {
+              player.setVolume(v);
+            }
+          } catch (e) {}
         }
       },
 
@@ -993,6 +1011,14 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
       [injectHostCall]
     );
 
+    const setVolumeInEngine = useCallback(
+      (percent: number) => {
+        const pct = Math.max(0, Math.min(100, Math.round(percent)));
+        injectHostCall(`window.__A7Host && window.__A7Host.setVolume(${pct});`);
+      },
+      [injectHostCall]
+    );
+
     const syncMetadataInEngine = useCallback(
       (meta: YoutubeTrackMetadata, playing?: boolean) => {
         const playingArg = typeof playing === 'boolean' ? (playing ? 'true' : 'false') : 'undefined';
@@ -1064,6 +1090,7 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
         play: () => playInEngine(false),
         pause: pauseInEngine,
         seekTo: seekInEngine,
+        setVolume: setVolumeInEngine,
         loadVideo: loadVideoInEngine,
         syncMetadata: syncMetadataInEngine,
         getSnapshot: requestSnapshot,
@@ -1092,6 +1119,7 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
       playInEngine,
       requestSnapshot,
       seekInEngine,
+      setVolumeInEngine,
       syncMetadataInEngine,
     ]);
 
@@ -1746,11 +1774,13 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
             left: stageLeft,
             width: stageWidth,
             height: stageHeight,
-            borderRadius: 18,
+            borderRadius: 14,
             overflow: 'hidden' as const,
             zIndex: 100001,
             elevation: 20,
             backgroundColor: '#000000',
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: 'rgba(255, 255, 255, 0.16)',
           }
         : styles.hiddenPrewarmContainer;
 
@@ -1886,17 +1916,17 @@ const styles = StyleSheet.create({
   },
   youtubeFullscreenBtn: {
     position: 'absolute',
-    bottom: 8,
-    right: 8,
+    bottom: 10,
+    right: 10,
     width: 32,
     height: 32,
-    borderRadius: 8,
-    backgroundColor: 'rgba(0, 0, 0, 0.65)',
+    borderRadius: 16,
+    backgroundColor: 'rgba(20, 22, 28, 0.56)',
     justifyContent: 'center',
     alignItems: 'center',
     zIndex: 25,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.15)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255, 255, 255, 0.24)',
   },
   videoNativeFallbackWrap: {
     ...StyleSheet.absoluteFill,
