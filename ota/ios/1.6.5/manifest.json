@@ -1,13 +1,13 @@
 {
-  "id": "2776486b-24c4-4490-80fe-ba17c8387d5d",
-  "createdAt": "2026-11-28T15:38:38.881Z",
+  "id": "ff8859d8-2492-47b7-8610-bfe21d461c2c",
+  "createdAt": "2026-11-29T01:32:12.010Z",
   "runtimeVersion": "1.6.5",
   "launchAsset": {
-    "hash": "o4OlTayDWb6NmbyNyPgs6w7EBYm7-Br3S9dTvzU7dyA",
-    "key": "a208adabf4f29240f78af7d26b4ac15c",
+    "hash": "GT3r6-VrxQzAsvUIF8TCJpbqTkHeW6HqeqQYvOmB26A",
+    "key": "85059cdd29a5aa03594b718a9adbddcc",
     "contentType": "application/javascript",
     "fileExtension": ".bundle",
-    "url": "./_expo/static/js/ios/index-44d7c3e55f2d75e78c76641ae636117f.hbc"
+    "url": "./_expo/static/js/ios/index-a8c298ed8a2f4f15f20aba36065b3836.hbc"
   },
   "assets": [
     {
@@ -263,7 +263,7 @@
       "slug": "myapp",
       "version": "1.6.5",
       "runtimeVersion": "1.6.5",
-      "orientation": "portrait",
+      "orientation": "default",
       "updates": {
         "enabled": true,
         "url": "https://raouf-djmilo.github.io/A7-MUSIC/ota/ios/1.6.5/manifest.json",
@@ -364,18 +364,18 @@
       ]
     },
     "a7Update": {
-      "otaVersion": "1.6.5-ota.9eb3d70",
+      "otaVersion": "1.6.5-ota.1f6a4a0",
       "appVersion": "1.6.5",
       "runtimeVersion": "1.6.5",
-      "commitSha": "9eb3d70",
+      "commitSha": "1f6a4a0",
       "title": "feat(player,downloads,docs): fix bg exit drop, exact 200-OK Music/Video/Full downloads, open-source README",
       "highlights": [
         "feat(player,downloads,docs): fix bg exit drop, exact 200-OK Music/Video/Full downloads, open-source README",
         "تحديث مباشر فوري عبر GitHub Pages بدون إعادة تثبيت التطبيق",
         "تحسينات في الأداء واستقرار تشغيل الموسيقى على iOS"
       ],
-      "publishedAt": "2026-11-28T15:38:38.881Z",
-      "bundleSizeBytes": 7269921
+      "publishedAt": "2026-11-29T01:32:12.010Z",
+      "bundleSizeBytes": 7404138
     }
   }
 }

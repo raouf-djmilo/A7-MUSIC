@@ -2,16 +2,16 @@
   "platform": "ios",
   "latestNativeVersion": "1.6.5",
   "runtimeVersion": "1.6.5",
-  "otaVersion": "1.6.5-ota.9eb3d70",
-  "updateId": "2776486b-24c4-4490-80fe-ba17c8387d5d",
-  "publishedAt": "2026-11-28T15:38:38.881Z",
+  "otaVersion": "1.6.5-ota.1f6a4a0",
+  "updateId": "ff8859d8-2492-47b7-8610-bfe21d461c2c",
+  "publishedAt": "2026-11-29T01:32:12.010Z",
   "title": "feat(player,downloads,docs): fix bg exit drop, exact 200-OK Music/Video/Full downloads, open-source README",
   "highlights": [
     "feat(player,downloads,docs): fix bg exit drop, exact 200-OK Music/Video/Full downloads, open-source README",
     "تحديث مباشر فوري عبر GitHub Pages بدون إعادة تثبيت التطبيق",
     "تحسينات في الأداء واستقرار تشغيل الموسيقى على iOS"
   ],
-  "bundleSizeBytes": 7269921,
+  "bundleSizeBytes": 7404138,
   "manifestUrl": "https://raouf-djmilo.github.io/A7-MUSIC/ota/ios/1.6.5/manifest.json",
   "ipaUrl": "https://github.com/raouf-djmilo/A7-MUSIC/releases/latest/download/A7-MUSIC.ipa",
   "releasesPageUrl": "https://github.com/raouf-djmilo/A7-MUSIC/releases"
