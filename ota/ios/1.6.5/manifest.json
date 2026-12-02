@@ -1,13 +1,13 @@
 {
-  "id": "9c961169-f70f-4cd6-8853-7483a5b916f7",
-  "createdAt": "2026-12-02T23:36:51.837Z",
+  "id": "98b85046-c30d-4b65-8f65-aa4e54e3614c",
+  "createdAt": "2026-12-02T23:41:42.255Z",
   "runtimeVersion": "1.6.5",
   "launchAsset": {
-    "hash": "dIaM4YUiN93MLyv1LotcZVUMhsxWZLKYuNqvH9XgKKk",
-    "key": "b52520f91c0bd5639de5ceaa4bd5c54f",
+    "hash": "pu8ir6YMpegStQQLhkDkEp00T5f1LucmeUlIf2nsPN4",
+    "key": "dbbc19fd936c631ad439addea12585cd",
     "contentType": "application/javascript",
     "fileExtension": ".bundle",
-    "url": "./_expo/static/js/ios/index-8c19b519166cd716b50c5694e187f8f3.hbc"
+    "url": "./_expo/static/js/ios/index-4e2e27abc7b71288b936b94762dc42e3.hbc"
   },
   "assets": [
     {
@@ -382,20 +382,20 @@
       ]
     },
     "a7Update": {
-      "otaVersion": "1.6.5-ota.bfd379e",
+      "otaVersion": "1.6.5-ota.bbd2d7a",
       "appVersion": "1.6.5",
       "runtimeVersion": "1.6.5",
-      "commitSha": "bfd379e",
-      "title": "A7 MUSIC v1.6.13 OTA: Apple Reactive Backdrops, Light/Dark Player, 20 Albums & Clean Home",
+      "commitSha": "bbd2d7a",
+      "title": "fix(home): remove duplicate hooks accidentally placed inside useEffect in DashboardScreen",
       "highlights": [
-        "A7 MUSIC v1.6.13 OTA: Apple Reactive Backdrops, Light/Dark Player, 20 Albums & Clean Home",
+        "fix(home): remove duplicate hooks accidentally placed inside useEffect in DashboardScreen",
         "خلفيات تفاعلية بأسلوب Apple Music مستخلصة من ألوان الغلاف في الوضعين النهاري والليلي",
         "تفاعل كامل لشاشة مشغّل الموسيقى مع Light Mode وDark Mode بسلاسة وتباين عالٍ",
         "تحسين Albums For You بفتح قائمة 20 ألبوم عند الضغط مع تحديث ذكي عبر النقر على Quick Picks",
         "تثبيت استقرار الرئيسية وسحب الكاروسيل مع الحفاظ على حالة التشغيل والوضع العرضي"
       ],
-      "publishedAt": "2026-12-02T23:36:51.837Z",
-      "bundleSizeBytes": 7772931
+      "publishedAt": "2026-12-02T23:41:42.255Z",
+      "bundleSizeBytes": 7772253
     }
   }
 }
