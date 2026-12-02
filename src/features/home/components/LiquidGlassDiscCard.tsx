@@ -1,4 +1,4 @@
-import React, { useMemo, useCallback, useEffect } from 'react';
+import React, { useMemo, useCallback, useEffect, useLayoutEffect } from 'react';
 import {
   View,
   Text,
@@ -14,50 +14,57 @@ import Animated, {
   withSpring,
   interpolate,
 } from 'react-native-reanimated';
+import { Image } from 'expo-image';
+
+import { useTheme } from '../../../theme/ThemeContext';
+import { useAudioStore } from '../../../store/useAudioStore';
+import { LiquidGlassSurface } from '../../../components/LiquidGlassSurface';
+import { getUniversalStudioArtworkSource } from '../../../utils/artworkHelper';
+import { getTrackAtmosphericTint } from '../../../services/atmosphericColorEngine';
+import { cleanArtistName } from '../../../services/youtubeMusicService';
+import type { LiquidGlassDiscCardProps } from '../types/home.types';
+import { cleanCardText } from '../utils/homeTrackUtils';
+import { CircularBlurMarquee } from './CircularBlurMarquee';
+import { AppleWaveformBadge } from './AppleWaveformBadge';
+
+const CardPlayingWaveform = React.memo(
+  ({
+    trackVideoId,
+    color,
+    size,
+  }: {
+    trackVideoId?: string;
+    color: string;
+    size: number;
+  }) => {
+    const isPlayingThis = useAudioStore(
+      (s) => Boolean(trackVideoId && s.currentTrack?.videoId === trackVideoId)
+    );
+    if (!isPlayingThis) return null;
+    return <AppleWaveformBadge color={color} size={size} />;
+  }
+);
 
 const FAN_SPRING = {
   stiffness: 320,
   damping: 28,
   mass: 0.74,
 };
-import { Image } from 'expo-image';
-import { LinearGradient } from 'expo-linear-gradient';
-
-import { useTheme } from '../../../theme/ThemeContext';
-import { APPLE_HEADER_METRICS } from '../../../theme/AppleLiquidTokens';
-import { getUniversalStudioArtworkSource } from '../../../utils/artworkHelper';
-import { getTrackAtmosphericTint } from '../../../services/atmosphericColorEngine';
-import { cleanArtistName } from '../../../services/youtubeMusicService';
-import type { LiquidGlassDiscCardProps } from '../types/home.types';
-import { cleanCardText } from '../utils/homeTrackUtils';
 
 const { width: INITIAL_SCREEN_WIDTH } = Dimensions.get('window');
 
-export const HERO_CARD_WIDTH = Math.min(
-  INITIAL_SCREEN_WIDTH - APPLE_HEADER_METRICS.horizontalPadding * 2,
-  420
-);
-export const HERO_CARD_HEIGHT = Math.round(HERO_CARD_WIDTH * 1.18);
-export const HERO_CARD_SPACING = HERO_CARD_WIDTH + 24;
+export const HERO_CARD_WIDTH = Math.min(INITIAL_SCREEN_WIDTH - 48, 356);
+export const HERO_CARD_HEIGHT = HERO_CARD_WIDTH + 72;
+export const HERO_CARD_SPACING = HERO_CARD_WIDTH + 22;
 
-const PORTRAIT_CARD_RADIUS = 26;
-const LANDSCAPE_CARD_RADIUS = 22;
-
-// 3 ultra-light feathered blurred-artwork slices restricted to bottom ~18-22% (zero seams, low GPU cost)
-const PORTRAIT_BLUR_SLICES: ReadonlyArray<{ heightPct: `${number}%`; opacity: number }> = [
-  { heightPct: '20%', opacity: 0.14 },
-  { heightPct: '14%', opacity: 0.34 },
-  { heightPct: '8%', opacity: 0.66 },
-];
-
-const LANDSCAPE_BLUR_SLICES: ReadonlyArray<{ heightPct: `${number}%`; opacity: number }> = [
-  { heightPct: '26%', opacity: 0.16 },
-  { heightPct: '18%', opacity: 0.40 },
-  { heightPct: '10%', opacity: 0.72 },
-];
+const PORTRAIT_COVER_RADIUS = 16;
+const LANDSCAPE_COVER_RADIUS = 14;
 
 /**
- * 120fps Apple Liquid Glass Hero Card with butter-smooth Portrait <-> Landscape GPU morphing.
+ * 120fps Apple Music Player-proportioned Square Artwork + Centered Liquid Glass Meta Bar.
+ * - Zero oversized blue circles.
+ * - Centered song title with seamless circular blurred-edge marquee when long.
+ * - Crisp Apple Music animated white waveform equalizer when playing.
  */
 export const LiquidGlassDiscCard: React.FC<LiquidGlassDiscCardProps> = React.memo(
   ({
@@ -72,13 +79,14 @@ export const LiquidGlassDiscCard: React.FC<LiquidGlassDiscCardProps> = React.mem
     cardSpacing,
     screenWidth,
   }) => {
-    const { isDark } = useTheme();
+    const { theme, isDark } = useTheme();
 
     const slotPos = useSharedValue(cardVirtualPos);
     const spacingSV = useSharedValue(cardSpacing);
     const isLandscapeSV = useSharedValue(isLandscape ? 1 : 0);
 
-    useEffect(() => {
+    // Sync recycled slot position BEFORE native frame commit to prevent 1-frame flickers on fast swipes
+    useLayoutEffect(() => {
       slotPos.value = cardVirtualPos;
     }, [cardVirtualPos, slotPos]);
 
@@ -104,16 +112,11 @@ export const LiquidGlassDiscCard: React.FC<LiquidGlassDiscCardProps> = React.mem
       [track?.thumbnail, track?.title, track?.artist, track?.videoId]
     );
 
-    const atmosphericFadeColors = useMemo(() => {
-      const tint = getTrackAtmosphericTint(track, true);
-      const hue = tint.baseHue;
-      return [
-        'transparent',
-        `hsla(${hue}, 22%, 8%, 0.16)`,
-        `hsla(${hue}, 26%, 6%, 0.52)`,
-        `hsla(${hue}, 30%, 5%, 0.84)`,
-      ] as const;
-    }, [track?.videoId, track?.title, track?.artist]);
+    const atmosphericTint = useMemo(
+      () => getTrackAtmosphericTint(track, isDark),
+      [track?.videoId, track?.title, track?.artist, isDark]
+    );
+    const ambientHue = atmosphericTint.baseHue;
 
     const animatedStyle = useAnimatedStyle(() => {
       const p = slotPos.value - virtualIndex.value;
@@ -121,22 +124,22 @@ export const LiquidGlassDiscCard: React.FC<LiquidGlassDiscCardProps> = React.mem
       const step = spacingSV.value;
       const lFactor = isLandscapeSV.value;
 
-      const scaleP = interpolate(absP, [0, 0.5, 1, 1.8], [1.0, 0.97, 0.94, 0.88], 'clamp');
-      const scaleL = interpolate(absP, [0, 1, 2, 2.5], [1.0, 0.84, 0.70, 0.58], 'clamp');
+      const scaleP = interpolate(absP, [0, 0.5, 1, 1.8], [1.0, 0.96, 0.92, 0.86], 'clamp');
+      const scaleL = interpolate(absP, [0, 1, 2, 2.8], [1.0, 0.84, 0.70, 0.56], 'clamp');
       const scale = interpolate(lFactor, [0, 1], [scaleP, scaleL]);
 
-      const txP = interpolate(p, [-2, -1, 0, 1, 2], [-step * 2, -step, 0, step, step * 2], 'clamp');
-      const txL = interpolate(p, [-2, -1, 0, 1, 2], [-step * 1.82, -step, 0, step, step * 1.82], 'clamp');
+      const txP = interpolate(p, [-3, -2, -1, 0, 1, 2, 3], [-step * 3, -step * 2, -step, 0, step, step * 2, step * 3], 'clamp');
+      const txL = interpolate(p, [-3, -2, -1, 0, 1, 2, 3], [-step * 2.55, -step * 1.82, -step, 0, step, step * 1.82, step * 2.55], 'clamp');
       const translateX = interpolate(lFactor, [0, 1], [txP, txL]);
 
-      const tyL = interpolate(absP, [0, 1, 2], [0, 7, 15], 'clamp');
+      const tyL = interpolate(absP, [0, 1, 2, 3], [0, 7, 15, 22], 'clamp');
       const translateY = interpolate(lFactor, [0, 1], [0, tyL]);
 
-      const rotL = interpolate(p, [-2, -1, 0, 1, 2], [-6.5, -3.2, 0, 3.2, 6.5], 'clamp');
+      const rotL = interpolate(p, [-3, -2, -1, 0, 1, 2, 3], [-9.2, -6.5, -3.2, 0, 3.2, 6.5, 9.2], 'clamp');
       const rotateDeg = interpolate(lFactor, [0, 1], [0, rotL]);
 
-      const opP = interpolate(absP, [0, 0.85, 1.35, 2], [1.0, 0.94, 0.55, 0], 'clamp');
-      const opL = interpolate(absP, [0, 1, 2, 2.4], [1.0, 0.94, 0.76, 0], 'clamp');
+      const opP = interpolate(absP, [0, 0.85, 1.35, 2.1], [1.0, 0.94, 0.55, 0], 'clamp');
+      const opL = interpolate(absP, [0, 1, 1.9, 2.65], [1.0, 0.94, 0.72, 0], 'clamp');
       const opacity = interpolate(lFactor, [0, 1], [opP, opL]);
 
       const zIndex = Math.max(0, Math.round(500 - absP * 150));
@@ -157,19 +160,15 @@ export const LiquidGlassDiscCard: React.FC<LiquidGlassDiscCardProps> = React.mem
       const lFactor = isLandscapeSV.value;
       if (lFactor <= 0.02) return { opacity: 0 };
       const absP = Math.abs(slotPos.value - virtualIndex.value);
-      const dimOpacity = interpolate(absP, [0, 0.6, 1.6], [0, 0.20, 0.44], 'clamp');
+      const dimOpacity = interpolate(absP, [0, 0.6, 1.6], [0, 0.18, 0.40], 'clamp');
       return { opacity: dimOpacity * lFactor };
     });
 
-    const centerRimStyle = useAnimatedStyle(() => {
-      const absP = Math.abs(slotPos.value - virtualIndex.value);
-      const focus = interpolate(absP, [0, 0.7], [1, 0], 'clamp');
-      return { opacity: focus };
-    });
-
-    const blurSlices = isLandscape ? LANDSCAPE_BLUR_SLICES : PORTRAIT_BLUR_SLICES;
-    const cardRadius = isLandscape ? LANDSCAPE_CARD_RADIUS : PORTRAIT_CARD_RADIUS;
+    const coverRadius = isLandscape ? LANDSCAPE_COVER_RADIUS : PORTRAIT_COVER_RADIUS;
+    const coverSize = cardWidth;
     const staticLeft = Math.round((screenWidth - cardWidth) / 2);
+    const titleStr = cleanCardText(track?.title) || 'Untitled';
+    const artistStr = cleanArtistName(track?.artist);
 
     return (
       <Animated.View
@@ -184,148 +183,133 @@ export const LiquidGlassDiscCard: React.FC<LiquidGlassDiscCardProps> = React.mem
         ]}
       >
         <TouchableOpacity
-          activeOpacity={0.96}
+          activeOpacity={0.95}
           onPress={handlePress}
-          style={[
-            styles.cardShadowWrap,
-            {
-              shadowOpacity: isDark ? 0.46 : 0.18,
-              shadowRadius: isDark ? 20 : 15,
-            },
-          ]}
+          style={styles.cardTouchableColumn}
         >
+          {/* 1. True 1:1 Player Artwork Stage */}
           <View
             style={[
-              styles.cardFrame,
+              styles.coverShadowBox,
               {
-                borderRadius: cardRadius,
-                borderCurve: 'continuous',
-                borderWidth: 1,
-                borderColor: isDark
-                  ? 'rgba(255, 255, 255, 0.18)'
-                  : 'rgba(255, 255, 255, 0.68)',
-                borderTopColor: isDark
-                  ? 'rgba(255, 255, 255, 0.30)'
-                  : 'rgba(255, 255, 255, 0.94)',
+                width: coverSize,
+                height: coverSize,
+                borderRadius: coverRadius,
+                shadowOpacity: isDark ? 0.44 : 0.2,
+                shadowRadius: isDark ? 24 : 16,
               },
             ]}
           >
-            {/* 1. Full-Bleed HD Cover Artwork */}
-            <Image
-              source={artworkSources}
-              style={StyleSheet.absoluteFill}
-              contentFit="cover"
-              contentPosition={isLandscape ? 'center' : 'top'}
-              priority={isCenter ? 'high' : 'normal'}
-              cachePolicy="memory-disk"
-              recyclingKey={`art-${track?.videoId || cardVirtualPos}`}
-              transition={0}
-            />
-
-            {/* 2. Subtle Glossy Top Specular Sheen */}
-            <LinearGradient
-              colors={['rgba(255, 255, 255, 0.16)', 'transparent']}
-              locations={[0, 1]}
-              start={{ x: 0.5, y: 0 }}
-              end={{ x: 0.5, y: 1 }}
-              style={styles.topGlossHighlight}
-              pointerEvents="none"
-            />
-
-            {/* 3. Seamless Feathered Bottom Blur (Center card only for 120fps rotation) */}
-            {isCenter &&
-              blurSlices.map((slice, idx) => (
-                <View
-                  key={`blur-slice-${idx}`}
-                  style={[
-                    styles.blurSliceClip,
-                    { height: slice.heightPct, opacity: slice.opacity },
-                  ]}
-                  pointerEvents="none"
-                >
-                  <Image
-                    source={artworkSources}
-                    style={{
-                      position: 'absolute',
-                      bottom: 0,
-                      left: 0,
-                      width: cardWidth,
-                      height: cardHeight,
-                    }}
-                    contentFit="cover"
-                    contentPosition={isLandscape ? 'center' : 'top'}
-                    blurRadius={Platform.OS === 'ios' ? 20 : 14}
-                    priority="high"
-                    cachePolicy="memory-disk"
-                    transition={0}
-                  />
-                </View>
-              ))}
-
-            <LinearGradient
-              colors={atmosphericFadeColors}
-              locations={[0, 0.28, 0.62, 1]}
-              start={{ x: 0.5, y: 0 }}
-              end={{ x: 0.5, y: 1 }}
+            <View
               style={[
-                styles.bottomGradientOverlay,
-                isLandscape
-                  ? { height: '30%', paddingHorizontal: 14, paddingBottom: 11 }
-                  : { height: '24%', paddingHorizontal: 18, paddingBottom: 15 },
-              ]}
-              pointerEvents="none"
-            >
-              <View style={styles.metaTextBlock}>
-                <Text
-                  style={[
-                    styles.cardTitle,
-                    isLandscape && styles.cardTitleLandscape,
-                  ]}
-                  numberOfLines={isLandscape ? 1 : 2}
-                >
-                  {cleanCardText(track?.title) || 'Untitled'}
-                </Text>
-                <Text
-                  style={[
-                    styles.cardArtist,
-                    isLandscape && styles.cardArtistLandscape,
-                  ]}
-                  numberOfLines={1}
-                >
-                  {cleanArtistName(track?.artist)}
-                </Text>
-              </View>
-            </LinearGradient>
-
-            {/* 4. Depth Dimming Veil for Background Cards in Landscape */}
-            <Animated.View
-              style={[
-                StyleSheet.absoluteFill,
+                styles.coverClip,
                 {
-                  backgroundColor: isDark ? '#07090E' : '#E2E6EF',
-                },
-                depthDimStyle,
-              ]}
-              pointerEvents="none"
-            />
-
-            {/* 5. Crisp Specular Rim on Active Card */}
-            <Animated.View
-              style={[
-                StyleSheet.absoluteFill,
-                styles.centerSpecularRim,
-                {
-                  borderRadius: cardRadius,
+                  borderRadius: coverRadius,
                   borderCurve: 'continuous',
+                  backgroundColor: atmosphericTint.mid,
                   borderColor: isDark
-                    ? 'rgba(255, 255, 255, 0.30)'
-                    : 'rgba(255, 255, 255, 0.88)',
+                    ? 'rgba(255, 255, 255, 0.18)'
+                    : 'rgba(255, 255, 255, 0.85)',
                 },
-                centerRimStyle,
               ]}
-              pointerEvents="none"
-            />
+            >
+              <Image
+                source={artworkSources}
+                style={StyleSheet.absoluteFill}
+                contentFit="cover"
+                contentPosition="center"
+                priority={isCenter ? 'high' : 'normal'}
+                allowDownscaling={false}
+                cachePolicy="memory-disk"
+                recyclingKey={`art-${track?.videoId || cardVirtualPos}`}
+                transition={0}
+              />
+
+              <Animated.View
+                style={[
+                  StyleSheet.absoluteFill,
+                  { backgroundColor: isDark ? '#07090E' : '#E2E6EF' },
+                  depthDimStyle,
+                ]}
+                pointerEvents="none"
+              />
+            </View>
           </View>
+
+          {/* 2. Centered Optical Liquid Glass Bottom Caption Bar */}
+          <LiquidGlassSurface
+            glassStyle="regular"
+            isDark={isDark}
+            isInteractive
+            borderRadius={18}
+            style={[
+              styles.glassMetaPill,
+              {
+                marginTop: isLandscape ? 8 : 10,
+                paddingVertical: isLandscape ? 7 : 10,
+                paddingHorizontal: isLandscape ? 12 : 16,
+                borderColor: isDark
+                  ? 'rgba(255, 255, 255, 0.20)'
+                  : 'rgba(255, 255, 255, 0.72)',
+                backgroundColor: isDark
+                  ? 'rgba(255, 255, 255, 0.08)'
+                  : 'rgba(255, 255, 255, 0.56)',
+              },
+            ]}
+          >
+            {isCenter ? (
+              <CircularBlurMarquee
+                text={titleStr}
+                isDark={isDark}
+                ambientHue={ambientHue}
+                centered
+                writingDirection="auto"
+                style={[
+                  styles.cardTitle,
+                  isLandscape && styles.cardTitleLandscape,
+                  { color: isDark ? '#FFFFFF' : theme.textPrimary },
+                ]}
+              />
+            ) : (
+              <Text
+                style={[
+                  styles.cardTitle,
+                  isLandscape && styles.cardTitleLandscape,
+                  {
+                    color: isDark ? '#FFFFFF' : theme.textPrimary,
+                    textAlign: 'center',
+                    width: '100%',
+                  },
+                ]}
+                numberOfLines={1}
+                ellipsizeMode="tail"
+              >
+                {titleStr}
+              </Text>
+            )}
+
+            <View style={styles.artistRow}>
+              <CardPlayingWaveform
+                trackVideoId={track?.videoId}
+                color={isDark ? '#FFFFFF' : theme.textPrimary}
+                size={isLandscape ? 10 : 12}
+              />
+              <Text
+                style={[
+                  styles.cardArtist,
+                  isLandscape && styles.cardArtistLandscape,
+                  {
+                    color: isDark
+                      ? 'rgba(255, 255, 255, 0.74)'
+                      : theme.textSecondary,
+                  },
+                ]}
+                numberOfLines={1}
+              >
+                {artistStr}
+              </Text>
+            </View>
+          </LiquidGlassSurface>
         </TouchableOpacity>
       </Animated.View>
     );
@@ -339,6 +323,7 @@ export const LiquidGlassDiscCard: React.FC<LiquidGlassDiscCardProps> = React.mem
     prev.cardHeight === next.cardHeight &&
     prev.cardSpacing === next.cardSpacing &&
     prev.screenWidth === next.screenWidth &&
+    prev.isPlayingThisTrack === next.isPlayingThisTrack &&
     prev.onPress === next.onPress
 );
 
@@ -347,84 +332,63 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 4,
   },
-  cardShadowWrap: {
+  cardTouchableColumn: {
     width: '100%',
     height: '100%',
+    alignItems: 'center',
+  },
+  coverShadowBox: {
     ...Platform.select({
       ios: {
         shadowColor: '#000000',
-        shadowOffset: { width: 0, height: 14 },
+        shadowOffset: { width: 0, height: 16 },
       },
       android: {
-        elevation: 10,
+        elevation: 14,
       },
     }),
   },
-  cardFrame: {
+  coverClip: {
     width: '100%',
     height: '100%',
     overflow: 'hidden',
-    backgroundColor: '#101218',
-    position: 'relative',
+    backgroundColor: 'rgba(128, 128, 128, 0.12)',
+    borderWidth: StyleSheet.hairlineWidth,
   },
-  topGlossHighlight: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: '12%',
-    zIndex: 2,
-  },
-  blurSliceClip: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
+  glassMetaPill: {
+    width: '100%',
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
-    zIndex: 3,
-  },
-  bottomGradientOverlay: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    justifyContent: 'flex-end',
-    zIndex: 4,
-  },
-  metaTextBlock: {
     alignItems: 'center',
+    justifyContent: 'center',
   },
   cardTitle: {
-    color: '#FFFFFF',
-    fontSize: 19,
-    fontWeight: '800',
-    textAlign: 'center',
-    letterSpacing: -0.4,
-    lineHeight: 23,
-    textShadowColor: 'rgba(0, 0, 0, 0.25)',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 5,
+    fontSize: 16,
+    fontWeight: '700',
+    letterSpacing: -0.3,
+    lineHeight: 20,
   },
   cardTitleLandscape: {
-    fontSize: 15.5,
-    lineHeight: 19,
-    letterSpacing: -0.3,
+    fontSize: 13.5,
+    lineHeight: 17,
+  },
+  artistRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: 2.5,
+    maxWidth: '100%',
   },
   cardArtist: {
-    color: 'rgba(255, 255, 255, 0.85)',
-    fontSize: 13.5,
-    fontWeight: '400',
-    textAlign: 'center',
+    fontSize: 13,
+    fontWeight: '500',
     letterSpacing: -0.1,
-    marginTop: 2.5,
+    textAlign: 'center',
   },
   cardArtistLandscape: {
-    fontSize: 12,
-    marginTop: 1.5,
-  },
-  centerSpecularRim: {
-    borderWidth: StyleSheet.hairlineWidth,
-    zIndex: 5,
+    fontSize: 11.5,
   },
 });
 

@@ -96,7 +96,7 @@ export const SettingsScreen = () => {
         title: 'الإعدادات',
         accountSection: 'الحساب',
         guestTitle: 'حساب ضيف',
-        guestAction: 'تسجيل الدخول أو إنشاء حساب جديد',
+        guestAction: 'المتابعة باستخدام Google',
         playbackSection: 'التشغيل والتخزين',
         downloadsTitle: 'المسارات المحمّلة',
         downloadsSub: `${totalTrackCount} مسار محفوظ بدون إنترنت`,
@@ -134,7 +134,7 @@ export const SettingsScreen = () => {
         title: 'Settings',
         accountSection: 'Account',
         guestTitle: 'Guest Profile',
-        guestAction: 'Sign In or Create Account',
+        guestAction: 'Continue with Google',
         playbackSection: 'Playback & Storage',
         downloadsTitle: 'Downloaded Tracks',
         downloadsSub: `${totalTrackCount} tracks saved offline`,
@@ -968,8 +968,27 @@ export const SettingsScreen = () => {
             </TouchableOpacity>
           )}
 
-          {/* ── Clean Footer ── */}
+          {/* ── Clean Footer & Legal Links ── */}
           <View style={styles.footerWrap}>
+            <View style={styles.legalLinksRow}>
+              <TouchableOpacity
+                activeOpacity={0.7}
+                onPress={() => Linking.openURL('https://music.a7guide.click/privacy').catch(() => {})}
+              >
+                <Text style={styles.legalLinkTxt}>
+                  {isAr ? 'سياسة الخصوصية' : 'Privacy Policy'}
+                </Text>
+              </TouchableOpacity>
+              <Text style={[styles.versionTxt, { color: palette.textMuted }]}>•</Text>
+              <TouchableOpacity
+                activeOpacity={0.7}
+                onPress={() => Linking.openURL('https://music.a7guide.click/terms').catch(() => {})}
+              >
+                <Text style={styles.legalLinkTxt}>
+                  {isAr ? 'الشروط والأحكام' : 'Terms of Service'}
+                </Text>
+              </TouchableOpacity>
+            </View>
             <Text style={[styles.versionTxt, { color: palette.textMuted }]}>
               A7 Music v{currentVersion} • {APP_RELEASE_YEAR}
             </Text>
@@ -1195,6 +1214,17 @@ const styles = StyleSheet.create({
   footerWrap: {
     alignItems: 'center',
     paddingVertical: 10,
+    gap: 8,
+  },
+  legalLinksRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  legalLinkTxt: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#38BDF8',
   },
   versionTxt: {
     fontSize: 12,

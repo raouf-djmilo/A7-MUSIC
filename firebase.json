@@ -2,10 +2,28 @@
   "firestore": {
     "rules": "firestore.rules"
   },
+  "hosting": {
+    "public": "firebase-auth-bridge",
+    "cleanUrls": true,
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ]
+  },
   "auth": {
     "providers": {
-      "anonymous": true,
-      "emailPassword": true
+      "anonymous": false,
+      "emailPassword": false,
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "A7 MUSIC",
+        "supportEmail": "a7jmilo@gmail.com",
+        "authorizedRedirectUris": [
+          "https://music.a7guide.click/__/auth/handler",
+          "https://a7-music-app-dz.firebaseapp.com/__/auth/handler",
+          "http://localhost:8081"
+        ]
+      }
     }
   }
 }

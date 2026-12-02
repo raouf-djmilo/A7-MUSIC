@@ -39,6 +39,19 @@ export function registerDynamicArtistAvatar(artistName: string, avatarUrl: strin
 
 // ── Ultra-HD Studio Artwork Runtime Cache (1200x1200bb Apple Music / YouTube Music Masters) ──
 const studioArtworkCache = new Map<string, string>();
+const inFlightSmartArtwork = new Map<string, Promise<string | null>>();
+
+export function sanitizeArtworkUrl(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string') return '';
+  let clean = raw.trim();
+  if (!clean) return '';
+  if (clean.startsWith('//')) clean = `https:${clean}`;
+  if (clean.startsWith('http://')) clean = `https://${clean.slice(7)}`;
+  return clean;
+}
+
+const isSignedGoogleImageUrl = (url: string): boolean =>
+  url.includes('sqp=') || url.includes('Signature=') || url.includes('X-Goog-');
 
 // Initialize persistent cache on boot
 AsyncStorage.getAllKeys()
@@ -124,6 +137,149 @@ export async function fetchStudioAlbumArtAsync(
 }
 
 /**
+ * 🔍 Smart Multi-Source Cover Recovery for Missing/Broken Album, Playlist, or Song Artworks.
+ * Tries Apple/iTunes album & track catalog first (including looser album-title match), then
+ * falls back cleanly to YouTube Music song search thumbnail for that exact music identity.
+ */
+export async function fetchSmartArtworkRecoveryAsync(params: {
+  title?: string | null;
+  artist?: string | null;
+  videoId?: string | null;
+  mediaType?: 'track' | 'album' | 'artist';
+}): Promise<string | null> {
+  const { title, artist, videoId, mediaType = 'track' } = params;
+  const cleanA = (artist || '')
+    .replace(/[-_]/g, ' ')
+    .replace(/\s*-\s*topic$/i, '')
+    .replace(/\b(various artists|artist|playlist|album|unknown)\b/gi, '')
+    .trim();
+  const cleanT = (title || '')
+    .replace(/[\(\[\{].*?[\)\]\}]/g, '')
+    .replace(/official\s*(music\s*)?video|clip\s*officiel|audio\s*officiel|lyric\s*video|remix|full\s*album|playlist/gi, '')
+    .replace(/[-_]/g, ' ')
+    .trim();
+
+  if (!cleanA && !cleanT && !videoId) return null;
+
+  const cacheKey =
+    (videoId && videoId.length >= 6 ? videoId : null) ||
+    `${cleanA.toLowerCase()}::${cleanT.toLowerCase()}::${mediaType}`;
+
+  if (studioArtworkCache.has(cacheKey)) {
+    return studioArtworkCache.get(cacheKey)!;
+  }
+
+  const existing = inFlightSmartArtwork.get(cacheKey);
+  if (existing) return existing;
+
+  const task = (async (): Promise<string | null> => {
+    try {
+      const saveRecovered = (url: string) => {
+        const finalUrl = sanitizeArtworkUrl(url);
+        if (!finalUrl) return null;
+        studioArtworkCache.set(cacheKey, finalUrl);
+        if (videoId) studioArtworkCache.set(videoId, finalUrl);
+        if (cleanT) studioArtworkCache.set(`${cleanA.toLowerCase()}::${cleanT.toLowerCase()}`, finalUrl);
+        AsyncStorage.setItem(`@a7_art_${cacheKey}`, finalUrl).catch(() => {});
+        return finalUrl;
+      };
+
+      // 1. Exact song/track catalog lookup
+      if (mediaType !== 'album' && (cleanA || cleanT)) {
+        const exactArt = await fetchStudioAlbumArtAsync(cleanA || undefined, cleanT || undefined, videoId || undefined);
+        if (exactArt) return saveRecovered(exactArt);
+      }
+
+      // 2. iTunes Album entity search (essential for Albums, Releases & Playlists without videoId)
+      const albumQuery = [cleanA, cleanT].filter(Boolean).join(' ').trim();
+      if (albumQuery.length >= 2) {
+        const res = await fetch(
+          `https://itunes.apple.com/search?term=${encodeURIComponent(albumQuery)}&entity=album&limit=4`
+        ).catch(() => null);
+        if (res?.ok) {
+          const json = await res.json().catch(() => null);
+          const list = Array.isArray(json?.results) ? json.results : [];
+          const normT = cleanT.toLowerCase();
+          const normA = cleanA.toLowerCase();
+          const hit =
+            list.find((item: any) => {
+              if (!item?.artworkUrl100) return false;
+              const col = String(item.collectionName || '').toLowerCase();
+              const art = String(item.artistName || '').toLowerCase();
+              const tHit = !normT || col.includes(normT) || normT.split(/\s+/).some((w) => w.length >= 3 && col.includes(w));
+              const aHit = !normA || art.includes(normA) || normA.split(/\s+/).some((w) => w.length >= 3 && art.includes(w));
+              return tHit && aHit;
+            }) ||
+            list.find((item: any) => {
+              if (!item?.artworkUrl100 || !normT) return false;
+              const col = String(item.collectionName || '').toLowerCase();
+              return normT.split(/\s+/).some((w) => w.length >= 3 && col.includes(w));
+            });
+
+          if (hit?.artworkUrl100) {
+            return saveRecovered(hit.artworkUrl100.replace('100x100bb.jpg', '1200x1200bb.jpg'));
+          }
+        }
+      }
+
+      // 3. YouTube Music catalog fallback (handles Arabic, Rai, underground, & remix releases cleanly)
+      const ytmQuery = [cleanA, cleanT].filter(Boolean).join(' ').trim();
+      if (ytmQuery.length >= 2) {
+        const res = await fetch('https://music.youtube.com/youtubei/v1/search', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            Referer: 'https://music.youtube.com/',
+          },
+          body: JSON.stringify({
+            context: { client: { clientName: 'WEB_REMIX', clientVersion: '1.20240101.01.00', hl: 'en', gl: 'US' } },
+            query: ytmQuery,
+          }),
+        }).catch(() => null);
+        if (res?.ok) {
+          const data = await res.json().catch(() => null);
+          let foundUrl: string | null = null;
+          let fallbackVidThumb: string | null = null;
+          const scan = (node: any) => {
+            if (!node || typeof node !== 'object' || foundUrl) return;
+            if (node.musicResponsiveListItemRenderer) {
+              const thumbs = node.musicResponsiveListItemRenderer.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails;
+              if (Array.isArray(thumbs) && thumbs.length > 0) {
+                const candidate = sanitizeArtworkUrl(thumbs[thumbs.length - 1]?.url);
+                if (candidate) {
+                  foundUrl = candidate;
+                  return;
+                }
+              }
+              const vid = node.musicResponsiveListItemRenderer.playlistItemData?.videoId;
+              if (vid && !fallbackVidThumb) {
+                fallbackVidThumb = `https://i.ytimg.com/vi/${vid}/hq720.jpg`;
+              }
+            }
+            for (const k of Object.keys(node)) scan(node[k]);
+          };
+          scan(data);
+          const picked = foundUrl || fallbackVidThumb;
+          if (picked) {
+            return saveRecovered(getUniversalStudioArtwork(picked, title || undefined, artist || undefined, videoId || undefined) || picked);
+          }
+        }
+      }
+
+      return null;
+    } catch {
+      return null;
+    } finally {
+      inFlightSmartArtwork.delete(cacheKey);
+    }
+  })();
+
+  inFlightSmartArtwork.set(cacheKey, task);
+  return task;
+}
+
+/**
  * 🌟 Resolves Ultra-HD 1080p Studio Artwork for YouTube video thumbnails
  */
 export const getUltraStudioArtwork = (videoId?: string, fallbackUrl?: string): string => {
@@ -159,8 +315,20 @@ export const getUniversalStudioArtwork = (
     return '';
   }
 
-  const clean = url.trim();
+  const clean = sanitizeArtworkUrl(url);
+  if (!clean) {
+    if (resolvedVid && resolvedVid.length >= 8) {
+      return `https://i.ytimg.com/vi/${resolvedVid}/hq720.jpg`;
+    }
+    return '';
+  }
+
   if (clean.startsWith('file://')) {
+    return clean;
+  }
+
+  // Protect signed Google CDN URLs (e.g. ?sqp=...) from signature invalidation
+  if (isSignedGoogleImageUrl(clean)) {
     return clean;
   }
 
@@ -179,7 +347,7 @@ export const getUniversalStudioArtwork = (
       return clean.replace(/=w\d+-h\d+[^?&]*/, hasPortrait ? '=w1200-h1200-p-l95-rj' : '=w1200-h1200-l95-rj');
     }
     if (/=s\d+[^?&]*/.test(clean)) {
-      return clean.replace(/=s\d+[^?&]*/, '=s1200-c-k-c0x00ffffff-no-rj');
+      return clean.replace(/=s\d+[^?&]*/, '=s1200-l95-rj');
     }
     const separator = clean.includes('?') ? '&' : '=';
     return `${clean}${separator}w1200-h1200-l95-rj`;
@@ -219,26 +387,27 @@ export const getUniversalStudioArtworkSource = (
   const addedUris = new Set<string>();
 
   const pushSource = (uri?: string | null) => {
-    if (!uri || typeof uri !== 'string') return;
-    const trimmed = uri.trim();
-    if (!trimmed || addedUris.has(trimmed)) return;
-    addedUris.add(trimmed);
-    sources.push({ uri: trimmed });
+    const cleanUri = sanitizeArtworkUrl(uri);
+    if (!cleanUri || addedUris.has(cleanUri)) return;
+    addedUris.add(cleanUri);
+    sources.push({ uri: cleanUri });
   };
 
+  const sanitizedUrl = sanitizeArtworkUrl(url);
   const isOfficialYtmSquare =
-    Boolean(url && (url.includes('googleusercontent.com') || url.includes('ytimg.com/image/')));
+    Boolean(sanitizedUrl && (sanitizedUrl.includes('googleusercontent.com') || sanitizedUrl.includes('ytimg.com/image/')));
 
-  // 1. Official YouTube Music Square Album Cover (1200x1200) OR Track's exact YouTube HD cascade
-  if (isOfficialYtmSquare && url) {
-    pushSource(getUniversalStudioArtwork(url, title, artist, videoId));
-  } else if (url && typeof url === 'string' && (url.startsWith('http') || url.startsWith('file://'))) {
-    if (resolvedVid && resolvedVid.length >= 8 && url.includes('ytimg.com/vi/')) {
+  // 1. Official YouTube Music Square Album Cover (1200x1200) + preserve raw URL right behind it as fallback
+  if (isOfficialYtmSquare && sanitizedUrl) {
+    pushSource(getUniversalStudioArtwork(sanitizedUrl, title, artist, videoId));
+    pushSource(sanitizedUrl);
+  } else if (sanitizedUrl && (sanitizedUrl.startsWith('http') || sanitizedUrl.startsWith('file://'))) {
+    if (resolvedVid && resolvedVid.length >= 8 && sanitizedUrl.includes('ytimg.com/vi/')) {
       pushSource(`https://i.ytimg.com/vi/${resolvedVid}/maxresdefault.jpg`);
       pushSource(`https://i.ytimg.com/vi/${resolvedVid}/hq720.jpg`);
-      pushSource(url);
+      pushSource(sanitizedUrl);
     } else {
-      pushSource(url);
+      pushSource(sanitizedUrl);
     }
   }
 
@@ -345,7 +514,8 @@ export const STUDIO_IMAGE_PROPS = {
   contentFit: 'cover' as const,
   priority: 'high' as const,
   cachePolicy: 'memory-disk' as const,
-  transition: 150,
+  allowDownscaling: false,
+  transition: 120,
 };
 
 // ── In-Memory Cache for Resolved 1:1 Square Lock Screen Artworks ──

@@ -199,8 +199,12 @@ export const UnifiedMusicCard: React.FC<UnifiedMusicCardProps> = memo(({
         {/* الغلاف الرئيسي */}
         <CachedArtwork
           uri={artworkUri}
+          title={title}
+          artist={subtitle}
+          videoId={entity.type === 'single' ? entity.track.videoId : undefined}
+          mediaType={entity.type === 'album' ? 'album' : 'track'}
           recyclingKey={`card-${entity.id}`}
-          borderRadius={14}
+          borderRadius={9}
           isDark={isDark}
           style={StyleSheet.absoluteFill}
         />
@@ -348,7 +352,7 @@ const styles = StyleSheet.create({
   },
   artworkContainer: {
     position: 'relative',
-    borderRadius: 14,
+    borderRadius: 9,
     ...Platform.select({
       ios: {
         shadowColor: '#000000',

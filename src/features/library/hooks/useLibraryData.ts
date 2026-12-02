@@ -33,7 +33,7 @@ import type {
  * Playlists, Artists, Albums, Songs (liked + saved), and Downloaded (local + cloud catalog).
  */
 export function useLibraryData(isAr: boolean) {
-  const { user } = useAuth();
+  const { user, youtubeProfile } = useAuth();
   const isOnline = useNetworkStore((s) => s.isOnline);
 
   const likedTrackIds = useAudioStore((s) => s.likedTrackIds);
@@ -59,7 +59,17 @@ export function useLibraryData(isAr: boolean) {
   }, [loadManifest]);
 
   const fetchLibrary = useCallback(async () => {
-    if (!user?.id || !useNetworkStore.getState().isOnline) {
+    if (!user?.id) {
+      setFirebaseSavedTracks([]);
+      setPlaylists([]);
+      setCloudDownloadCatalog([]);
+      setFirebaseLikesSynced(false);
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
+
+    if (!useNetworkStore.getState().isOnline) {
       setLoading(false);
       setRefreshing(false);
       return;
@@ -145,6 +155,18 @@ export function useLibraryData(isAr: boolean) {
       }
     }
 
+    if (user?.id && youtubeProfile?.likedMusicTracks?.length) {
+      for (const yt of youtubeProfile.likedMusicTracks) {
+        if (!yt?.videoId) continue;
+        if (likedTrackIds.length > 0 && !likedTrackIds.includes(yt.videoId)) {
+          continue;
+        }
+        if (!map.has(yt.videoId)) {
+          map.set(yt.videoId, yt);
+        }
+      }
+    }
+
     const list = Array.from(map.values());
     if (sortMode === 'title') {
       return [...list].sort((a, b) => (a.title || '').localeCompare(b.title || ''));
@@ -155,7 +177,7 @@ export function useLibraryData(isAr: boolean) {
       );
     }
     return list;
-  }, [savedLibraryTracks, guestLikedTracks, firebaseSavedTracks, likedTrackIds, firebaseLikesSynced, sortMode]);
+  }, [savedLibraryTracks, guestLikedTracks, firebaseSavedTracks, likedTrackIds, firebaseLikesSynced, sortMode, user?.id, youtubeProfile]);
 
   // ── 2. Playlists (saved playlists + custom user playlists) ──
   const allPlaylists = useMemo<LibraryPlaylistItem[]>(() => {
@@ -163,7 +185,7 @@ export function useLibraryData(isAr: boolean) {
     const merged: LibraryPlaylistItem[] = [];
 
     for (const sc of savedCollections) {
-      if (sc.type !== 'playlist') continue;
+      if (sc.type !== 'playlist' && sc.type !== 'mix') continue;
       if (seenIds.has(sc.id)) continue;
       seenIds.add(sc.id);
       merged.push({
@@ -171,6 +193,8 @@ export function useLibraryData(isAr: boolean) {
         name: sc.title,
         artist: sc.artist,
         cover: sc.cover || sc.tracks?.[0]?.thumbnail || '',
+        coverSpec: sc.coverSpec,
+        mixKind: sc.mixKind,
         tracks: Array.isArray(sc.tracks) ? sc.tracks : [],
         isCustomFirebase: false,
       });
@@ -188,11 +212,30 @@ export function useLibraryData(isAr: boolean) {
       });
     }
 
+    if (user?.id && youtubeProfile?.playlists?.length) {
+      const seenTitles = new Set(merged.map((m) => (m.name || '').toLowerCase().trim()));
+      for (const ytp of youtubeProfile.playlists) {
+        if (!ytp?.id || seenIds.has(ytp.id)) continue;
+        const normTitle = (ytp.title || '').toLowerCase().trim();
+        if (normTitle && seenTitles.has(normTitle)) continue;
+        seenIds.add(ytp.id);
+        if (normTitle) seenTitles.add(normTitle);
+        merged.push({
+          id: ytp.id,
+          name: ytp.title,
+          artist: isAr ? 'قائمة يوتيوب' : 'YouTube Playlist',
+          cover: ytp.cover || ytp.tracks?.[0]?.thumbnail || '',
+          tracks: Array.isArray(ytp.tracks) ? ytp.tracks : [],
+          isCustomFirebase: false,
+        });
+      }
+    }
+
     if (sortMode === 'title') {
       return [...merged].sort((a, b) => a.name.localeCompare(b.name));
     }
     return merged;
-  }, [savedCollections, playlists, sortMode]);
+  }, [savedCollections, playlists, sortMode, user?.id, youtubeProfile, isAr]);
 
   // ── 3. Albums (explicitly '+' saved collections + albums grouped from liked songs) ──
   const albums = useMemo<LibraryAlbumItem[]>(() => {
@@ -292,6 +335,15 @@ export function useLibraryData(isAr: boolean) {
     for (const art of followedArtists || []) {
       upsertArtist(art.name, { id: art.id, avatar: art.avatar, followed: true });
     }
+    if (user?.id && youtubeProfile?.subscribedArtists?.length) {
+      for (const ytArt of youtubeProfile.subscribedArtists) {
+        upsertArtist(ytArt.name, {
+          id: ytArt.channelId,
+          avatar: ytArt.avatar || '',
+          followed: true,
+        });
+      }
+    }
     for (const tr of songs) {
       upsertArtist(tr.artist || '', { avatar: tr.artistAvatar || tr.thumbnail || '', track: tr });
     }
@@ -304,7 +356,7 @@ export function useLibraryData(isAr: boolean) {
       return list.sort((a, b) => a.name.localeCompare(b.name));
     }
     return list;
-  }, [followedArtists, songs, albums, sortMode]);
+  }, [followedArtists, songs, albums, sortMode, user?.id, youtubeProfile]);
 
   // ── 5. Downloaded + Cloud Redownload Catalog ──
   const sortedDownloads = useMemo<DownloadedTrack[]>(() => {

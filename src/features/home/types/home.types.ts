@@ -24,5 +24,5 @@ export interface LiquidGlassDiscCardProps {
   cardHeight: number;
   cardSpacing: number;
   screenWidth: number;
-  isPlayingThisTrack: boolean;
+  isPlayingThisTrack?: boolean;
 }

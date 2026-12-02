@@ -113,35 +113,35 @@ export const MusicLibrary = () => {
     () =>
       isDark
         ? {
-            baseBg: '#090B10',
-            surface: '#141720',
-            surfaceSubtle: 'rgba(255, 255, 255, 0.08)',
-            glassBg: 'rgba(255, 255, 255, 0.12)',
-            glassBorder: 'rgba(255, 255, 255, 0.18)',
-            hairline: 'rgba(255, 255, 255, 0.11)',
-            textPrimary: '#FFFFFF',
-            textSecondary: 'rgba(255, 255, 255, 0.64)',
-            textMuted: 'rgba(255, 255, 255, 0.44)',
-            accent: '#38BDF8',
-            accentSoft: 'rgba(56, 189, 248, 0.16)',
-            activeHighlight: 'rgba(255, 255, 255, 0.08)',
-            downloadGreen: '#38BDF8',
-          }
+          baseBg: '#090B10',
+          surface: '#141720',
+          surfaceSubtle: 'rgba(255, 255, 255, 0.08)',
+          glassBg: 'rgba(255, 255, 255, 0.12)',
+          glassBorder: 'rgba(255, 255, 255, 0.18)',
+          hairline: 'rgba(255, 255, 255, 0.11)',
+          textPrimary: '#FFFFFF',
+          textSecondary: 'rgba(255, 255, 255, 0.64)',
+          textMuted: 'rgba(255, 255, 255, 0.44)',
+          accent: '#38BDF8',
+          accentSoft: 'rgba(56, 189, 248, 0.16)',
+          activeHighlight: 'rgba(255, 255, 255, 0.08)',
+          downloadGreen: '#38BDF8',
+        }
         : {
-            baseBg: '#FFFFFF',
-            surface: '#FFFFFF',
-            surfaceSubtle: 'rgba(15, 23, 42, 0.055)',
-            glassBg: 'rgba(255, 255, 255, 0.80)',
-            glassBorder: 'rgba(15, 23, 42, 0.10)',
-            hairline: 'rgba(15, 23, 42, 0.10)',
-            textPrimary: '#0F172A',
-            textSecondary: 'rgba(15, 23, 42, 0.62)',
-            textMuted: 'rgba(15, 23, 42, 0.42)',
-            accent: '#0EA5E9',
-            accentSoft: 'rgba(14, 165, 233, 0.11)',
-            activeHighlight: 'rgba(15, 23, 42, 0.055)',
-            downloadGreen: '#0EA5E9',
-          },
+          baseBg: '#FFFFFF',
+          surface: '#FFFFFF',
+          surfaceSubtle: 'rgba(15, 23, 42, 0.055)',
+          glassBg: 'rgba(255, 255, 255, 0.80)',
+          glassBorder: 'rgba(15, 23, 42, 0.10)',
+          hairline: 'rgba(15, 23, 42, 0.10)',
+          textPrimary: '#0F172A',
+          textSecondary: 'rgba(15, 23, 42, 0.62)',
+          textMuted: 'rgba(15, 23, 42, 0.42)',
+          accent: '#0EA5E9',
+          accentSoft: 'rgba(14, 165, 233, 0.11)',
+          activeHighlight: 'rgba(15, 23, 42, 0.055)',
+          downloadGreen: '#0EA5E9',
+        },
     [isDark]
   );
 
@@ -149,6 +149,7 @@ export const MusicLibrary = () => {
   const handleOpenPlaylist = useCallback(
     (pl: LibraryPlaylistItem) => {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
+      const resolvedType = pl.coverSpec ? 'mix' : 'playlist';
       navigation.navigate('AlbumDetails', {
         playlistId: pl.id,
         albumTitle: pl.name,
@@ -156,12 +157,19 @@ export const MusicLibrary = () => {
           pl.artist ||
           `${pl.tracks.length} ${isAr ? 'أغاني' : pl.tracks.length === 1 ? 'song' : 'songs'}`,
         cover: pl.cover || pl.tracks[0]?.thumbnail || '',
-        type: 'playlist',
+        coverSpec: pl.coverSpec,
+        mixKind: pl.mixKind,
+        mixArtistName: pl.coverSpec?.artistName,
+        type: resolvedType,
         album: {
           id: pl.id,
           title: pl.name,
           artist: pl.artist || '',
           thumbnail: pl.cover || pl.tracks[0]?.thumbnail || '',
+          coverSpec: pl.coverSpec,
+          mixKind: pl.mixKind,
+          mixArtistName: pl.coverSpec?.artistName,
+          type: resolvedType,
           tracks: pl.tracks,
         },
       });

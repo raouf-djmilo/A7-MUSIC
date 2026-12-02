@@ -13,15 +13,15 @@ export class MusicDataEngine {
   public static getTimeContext(): TimeContextInfo {
     const hour = new Date().getHours();
     if (hour >= 5 && hour < 12) {
-      return { greeting: 'Good morning', subtitle: 'Morning Cadence & Energy' };
+      return { greeting: 'Good morning', subtitle: 'Morning Vibes & Mixes' };
     }
     if (hour >= 12 && hour < 18) {
-      return { greeting: 'Good afternoon', subtitle: 'Peak Workout & Rhythm' };
+      return { greeting: 'Good afternoon', subtitle: 'Your Personal Radio & Mixes' };
     }
     if (hour >= 18 && hour < 23) {
-      return { greeting: 'Good evening', subtitle: 'Sunset Beats & Recovery' };
+      return { greeting: 'Good evening', subtitle: 'Evening Beats & Chill' };
     }
-    return { greeting: 'Late night', subtitle: 'Night Focus & Cool Down' };
+    return { greeting: 'Late night', subtitle: 'Night Focus & Ambient' };
   }
 
   public static getSectionsSync(filter: string = 'All', history: Track[] = []): DynamicHomeSections {

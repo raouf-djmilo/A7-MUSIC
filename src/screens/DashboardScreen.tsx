@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState, useEffect, useCallback, startTransition } from 'react';
 import {
   View,
   Text,
@@ -15,9 +15,12 @@ import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 import { ThemeTokens } from '../theme/types';
 import { useMiniPlayerBottomGap } from '../hooks/useMiniPlayerBottomGap';
 import { useDynamicOrientationMotion } from '../hooks/useDynamicOrientationMotion';
+import { useDockScrollTracker } from '../utils/scrollDockTracker';
 import { RotationMotionContainer } from '../components/RotationMotionContainer';
-import { CoverFlowMusicCarousel } from '../features/home/components/CoverFlowMusicCarousel';
-import { HomeAmbientCanvas } from '../features/home/components/HomeAmbientCanvas';
+import { HomeAmbientStage } from '../features/home/components/HomeAmbientStage';
+import { HomeHeroStage } from '../features/home/components/HomeHeroStage';
+import { HomeQuickPicksContainer } from '../features/home/components/HomeQuickPicksContainer';
+import { HomeEditorialRails } from '../features/home/components/HomeEditorialRails';
 import { useHomeRadioQueue } from '../features/home/hooks/useHomeRadioQueue';
 import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
 import { LiquidTabHeader } from '../components/LiquidTabHeader';
@@ -25,6 +28,13 @@ import { useNetworkStore } from '../services/networkService';
 import { useDownloadStore, downloadedTrackToQueueTrack } from '../services/downloadService';
 import { useAudioStore } from '../store/useAudioStore';
 import { useLanguageStore } from '../store/useLanguageStore';
+import { useAuth } from '../providers/AuthProvider';
+import {
+  learnFromSignal,
+  type HomeArtistRecommendation,
+  type HomeMixCollection,
+} from '../services/recommendation';
+import type { ArtistAlbumItem } from '../services/youtubeMusicService';
 
 const createStyles = (theme: ThemeTokens) =>
   StyleSheet.create({
@@ -33,10 +43,11 @@ const createStyles = (theme: ThemeTokens) =>
       backgroundColor: theme.background,
     },
     scrollContent: {
-      paddingBottom: 20,
+      paddingBottom: 28,
     },
     offlineHeroWrap: {
       paddingHorizontal: 24,
+      paddingTop: 32,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -55,7 +66,7 @@ const createStyles = (theme: ThemeTokens) =>
       width: 58,
       height: 58,
       borderRadius: 29,
-      backgroundColor: 'rgba(10, 132, 255, 0.16)',
+      backgroundColor: 'rgba(255, 255, 255, 0.14)',
       alignItems: 'center',
       justifyContent: 'center',
       marginBottom: 14,
@@ -78,7 +89,9 @@ const createStyles = (theme: ThemeTokens) =>
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
-      backgroundColor: '#0A84FF',
+      backgroundColor: 'rgba(255, 255, 255, 0.18)',
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: 'rgba(255,255,255,0.32)',
       paddingHorizontal: 18,
       paddingVertical: 10,
       borderRadius: 20,
@@ -90,7 +103,7 @@ const createStyles = (theme: ThemeTokens) =>
     },
     offlineQuickPillWrap: {
       alignItems: 'center',
-      marginTop: 14,
+      marginTop: 12,
       paddingHorizontal: 20,
     },
     offlineQuickPill: {
@@ -115,59 +128,160 @@ export const DashboardScreen: React.FC = () => {
   const { theme, isDark } = useTheme();
   const styles = useThemedStyles(createStyles);
   const navigation = useNavigation<any>();
+  const { user, youtubeProfile } = useAuth();
   const { isLandscape } = useDynamicOrientationMotion();
   const miniPlayerBottomGap = useMiniPlayerBottomGap();
+  const { onScroll: onDockScroll } = useDockScrollTracker();
   const isOnline = useNetworkStore((s) => s.isOnline);
   const downloadedTracks = useDownloadStore((s) => s.downloadedTracks);
   const playTrack = useAudioStore((s) => s.playTrack);
   const isAr = useLanguageStore((s) => s.language) === 'ar';
 
+  const [isDeferredReady, setIsDeferredReady] = useState(false);
+
   const {
     tracks,
-    homeAmbientTrack,
+    dashboardFeed,
+    selectedMood,
     refreshing,
+    refreshTrigger,
     onRefresh,
     handleActiveCardChange,
     handleSelectCarouselTrack,
+    handlePlaySectionTrack,
     handleLoadMoreTracks,
   } = useHomeRadioQueue();
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      startTransition(() => setIsDeferredReady(true));
+    }, 60);
+    return () => clearTimeout(timer);
+  }, []);
 
   const offlineQueue = useMemo(
     () => downloadedTracks.map(downloadedTrackToQueueTrack),
     [downloadedTracks]
   );
 
-  const handleOpenDownloads = () => {
+  const handleOpenDownloads = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     navigation.navigate('LibraryTab');
-  };
+  }, [navigation]);
 
-  const handlePlayOfflineAll = () => {
+  const handlePlayOfflineAll = useCallback(() => {
     if (offlineQueue.length === 0) {
       handleOpenDownloads();
       return;
     }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     playTrack(offlineQueue[0], offlineQueue, 0, 'Downloads');
-  };
+  }, [offlineQueue, handleOpenDownloads, playTrack]);
+
+  const handleOpenMix = useCallback(
+    (mix: HomeMixCollection) => {
+      navigation.navigate('AlbumDetails', {
+        listId: mix.id,
+        albumId: mix.id,
+        albumTitle: mix.title,
+        artistName: mix.subtitle,
+        cover: mix.coverSpec?.artistPortraitUri || mix.cover || '',
+        coverSpec: mix.coverSpec,
+        mixKind: mix.kind,
+        mixArtistName: mix.coverSpec?.artistName,
+        type: 'mix',
+        album: {
+          id: mix.id,
+          title: mix.title,
+          artist: mix.subtitle,
+          thumbnail: mix.coverSpec?.artistPortraitUri || mix.cover || '',
+          coverSpec: mix.coverSpec,
+          mixKind: mix.kind,
+          mixArtistName: mix.coverSpec?.artistName,
+          type: 'mix',
+          tracks: mix.tracks || [],
+        },
+      });
+    },
+    [navigation]
+  );
+
+  const handlePlayMix = useCallback(
+    (mix: HomeMixCollection) => {
+      if (!mix.tracks?.length) return;
+      handlePlaySectionTrack(mix.tracks[0], mix.tracks, 0);
+    },
+    [handlePlaySectionTrack]
+  );
+
+  const handleOpenCollection = useCallback(
+    (item: ArtistAlbumItem) => {
+      learnFromSignal(
+        user?.id,
+        { artistName: item.artist },
+        'album_open'
+      ).catch(() => {});
+      navigation.navigate('AlbumDetails', {
+        listId: item.id,
+        albumId: item.id,
+        albumTitle: item.title,
+        artistName: item.artist || (item.type === 'playlist' ? 'Playlist' : 'Artist'),
+        cover: item.cover || '',
+        type: item.type || 'album',
+        album: {
+          id: item.id,
+          title: item.title,
+          artist: item.artist,
+          thumbnail: item.cover,
+          type: item.type,
+        },
+      });
+    },
+    [navigation, user?.id]
+  );
+
+  const handleOpenArtist = useCallback(
+    (artist: HomeArtistRecommendation) => {
+      learnFromSignal(
+        user?.id,
+        { artistName: artist.name },
+        'artist_visit'
+      ).catch(() => {});
+      navigation.navigate('ArtistDetail', {
+        artistName: artist.name,
+        artistId: artist.channelId,
+        artist: {
+          name: artist.name,
+          avatar: artist.avatar,
+          channelId: artist.channelId,
+        },
+      });
+    },
+    [navigation, user?.id]
+  );
 
   return (
     <View style={styles.container}>
-      <HomeAmbientCanvas track={homeAmbientTrack} isDark={isDark} />
+      <HomeAmbientStage fallbackTrack={tracks[0]} isDark={isDark} />
 
       <LiquidTabHeader title={isAr ? 'الرئيسية' : 'Home'} />
 
       <RotationMotionContainer>
         <ScrollView
           style={{ flex: 1 }}
-          scrollEnabled={!isLandscape || tracks.length === 0}
+          scrollEventThrottle={16}
+          onScroll={onDockScroll}
+          directionalLockEnabled
+          contentInsetAdjustmentBehavior="never"
+          removeClippedSubviews
           contentContainerStyle={[
             styles.scrollContent,
             {
               flexGrow: 1,
-              justifyContent: 'center',
-              paddingTop: isLandscape ? 0 : 4,
-              paddingBottom: isLandscape ? Math.max(miniPlayerBottomGap - 6, 12) : Math.max(miniPlayerBottomGap, 24),
+              paddingTop: isLandscape ? 6 : 12,
+              paddingBottom: isLandscape
+                ? Math.max(miniPlayerBottomGap, 24)
+                : Math.max(miniPlayerBottomGap + 18, 36),
             },
           ]}
           showsVerticalScrollIndicator={false}
@@ -189,7 +303,11 @@ export const DashboardScreen: React.FC = () => {
                 style={styles.offlineHeroCard}
               >
                 <View style={styles.offlineHeroIconBox}>
-                  <Ionicons name="cloud-offline-outline" size={28} color="#0A84FF" />
+                  <Ionicons
+                    name="cloud-offline-outline"
+                    size={28}
+                    color={isDark ? '#FFFFFF' : '#0F172A'}
+                  />
                 </View>
                 <Text style={styles.offlineHeroTitle}>
                   {isAr ? 'أنت في وضع الأوفلاين' : "You're Offline"}
@@ -213,7 +331,7 @@ export const DashboardScreen: React.FC = () => {
             </View>
           ) : (
             <>
-              <CoverFlowMusicCarousel
+              <HomeHeroStage
                 tracks={tracks}
                 onActiveCardChange={handleActiveCardChange}
                 onTrackSelect={handleSelectCarouselTrack}
@@ -236,7 +354,7 @@ export const DashboardScreen: React.FC = () => {
                       <Ionicons
                         name={offlineQueue.length > 0 ? 'play-circle' : 'cloud-offline-outline'}
                         size={16}
-                        color="#0A84FF"
+                        color={isDark ? '#FFFFFF' : '#0F172A'}
                       />
                       <Text style={styles.offlineQuickText}>
                         {offlineQueue.length > 0
@@ -251,6 +369,31 @@ export const DashboardScreen: React.FC = () => {
                   </TouchableOpacity>
                 </View>
               )}
+
+              {isDeferredReady && dashboardFeed ? (
+                <>
+                  <HomeQuickPicksContainer
+                    initialTracks={dashboardFeed.quickPicks}
+                    fallbackPool={tracks}
+                    userId={user?.id || null}
+                    youtubeProfile={youtubeProfile}
+                    selectedMood={selectedMood}
+                    refreshTrigger={refreshTrigger}
+                    isAr={isAr}
+                    onPlayTrack={handlePlaySectionTrack}
+                  />
+
+                  <HomeEditorialRails
+                    feed={dashboardFeed}
+                    isAr={isAr}
+                    onOpenMix={handleOpenMix}
+                    onPlayMix={handlePlayMix}
+                    onOpenCollection={handleOpenCollection}
+                    onOpenArtist={handleOpenArtist}
+                    onPlayVideo={handlePlaySectionTrack}
+                  />
+                </>
+              ) : null}
             </>
           )}
         </ScrollView>

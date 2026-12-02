@@ -56,7 +56,7 @@ const notifyListeners = (total: number) => {
 };
 
 /**
- * Load total listening seconds from Supabase profile, falling back to local cache
+ * Load total listening seconds from Firebase profile, falling back to local cache
  */
 export const fetchTotalListeningSeconds = async (userId: string): Promise<number> => {
   if (!userId) return lastKnownTotal;
@@ -98,7 +98,7 @@ export const fetchTotalListeningSeconds = async (userId: string): Promise<number
 /**
  * Flush accumulated pending seconds to Firestore users/{userId}
  */
-export const flushListeningSecondsToSupabase = async () => {
+export const flushListeningSecondsToFirebase = async () => {
   if (!activeUserId || pendingDeltaSeconds <= 0) return;
 
   const deltaToFlush = pendingDeltaSeconds;
@@ -150,9 +150,9 @@ export const trackListeningSecond = (userId: string, secondsDelta: number = 1) =
   notifyListeners(lastKnownTotal);
 
   if (syncTimer) clearTimeout(syncTimer);
-  // Debounce sync to Supabase every 15 seconds
+  // Debounce sync to Firebase every 15 seconds
   syncTimer = setTimeout(() => {
-    flushListeningSecondsToSupabase();
+    flushListeningSecondsToFirebase();
   }, 15000);
 };
 
@@ -191,5 +191,5 @@ export const stopListeningHeartbeat = () => {
     heartbeatTimer = null;
   }
   storageSaveCounter = 0;
-  flushListeningSecondsToSupabase();
+  flushListeningSecondsToFirebase();
 };

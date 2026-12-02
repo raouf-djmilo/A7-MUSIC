@@ -168,6 +168,18 @@ public final class A7SystemAudioModule: Module {
     slider.sendActions(for: .valueChanged)
   }
 
+  private static func findRouteButton(in view: UIView) -> UIButton? {
+    if let btn = view as? UIButton {
+      return btn
+    }
+    for subview in view.subviews {
+      if let found = findRouteButton(in: subview) {
+        return found
+      }
+    }
+    return nil
+  }
+
   private static func triggerSystemRoutePicker() {
     guard let window = activeKeyWindow() else { return }
     let picker = AVRoutePickerView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
@@ -175,13 +187,10 @@ public final class A7SystemAudioModule: Module {
     picker.alpha = 0.01
     window.addSubview(picker)
     picker.layoutIfNeeded()
-    for subview in picker.subviews {
-      if let btn = subview as? UIButton {
-        btn.sendActions(for: .touchUpInside)
-        break
-      }
+    if let btn = findRouteButton(in: picker) {
+      btn.sendActions(for: .touchUpInside)
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
       picker.removeFromSuperview()
     }
   }

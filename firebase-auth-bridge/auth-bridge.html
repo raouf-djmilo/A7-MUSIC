@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>A7 Music — Google Sign In</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+      background: #070A12;
+      color: #FFFFFF;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .box {
+      width: 100%;
+      max-width: 340px;
+      text-align: center;
+    }
+    .spinner {
+      width: 34px;
+      height: 34px;
+      margin: 0 auto 16px;
+      border-radius: 50%;
+      border: 3px solid rgba(56, 189, 248, 0.22);
+      border-top-color: #38BDF8;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    h1 {
+      font-size: 18px;
+      font-weight: 700;
+      margin-bottom: 8px;
+      letter-spacing: -0.2px;
+    }
+    p {
+      font-size: 14px;
+      color: rgba(255, 255, 255, 0.68);
+      line-height: 1.45;
+      margin-bottom: 20px;
+    }
+    a.btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 44px;
+      padding: 0 22px;
+      border-radius: 22px;
+      background: #0EA5E9;
+      color: #FFFFFF;
+      font-size: 15px;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div id="spinner" class="spinner"></div>
+    <h1 id="heading">A7 Music</h1>
+    <p id="status">Connecting to Google...</p>
+    <a id="returnBtn" class="btn hidden" href="#">Return to A7 Music</a>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js';
+    import {
+      getAuth,
+      GoogleAuthProvider,
+      browserLocalPersistence,
+      getRedirectResult,
+      setPersistence,
+      signInWithRedirect,
+      signOut,
+    } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js';
+
+    const CTX_KEY = 'a7_expo_oauth_ctx_v1';
+    const ALLOWED_PREFIXES = [
+      'exp://',
+      'exps://',
+      'a7music://',
+      'com.a77jmilo.myapp://',
+      'com.googleusercontent.apps.311336299532-42qcpnj6esn14i3a88fi6nrb0cbiueen://',
+    ];
+
+    const headingEl = document.getElementById('heading');
+    const statusEl = document.getElementById('status');
+    const spinnerEl = document.getElementById('spinner');
+    const returnBtnEl = document.getElementById('returnBtn');
+
+    function isSafeRedirect(uri) {
+      if (!uri || typeof uri !== 'string') return false;
+      return ALLOWED_PREFIXES.some((prefix) => uri.startsWith(prefix));
+    }
+
+    function sendBackToApp(redirectUri, paramsObj) {
+      const hashParts = Object.entries(paramsObj)
+        .filter(([, val]) => val !== undefined && val !== null && String(val).length > 0)
+        .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
+      const targetUrl = `${redirectUri}#${hashParts.join('&')}`;
+      returnBtnEl.href = targetUrl;
+      returnBtnEl.classList.remove('hidden');
+      spinnerEl.classList.add('hidden');
+      statusEl.textContent = 'Returning to A7 Music...';
+      window.location.replace(targetUrl);
+    }
+
+    function readStoredCtx() {
+      try {
+        const raw = sessionStorage.getItem(CTX_KEY) || localStorage.getItem(CTX_KEY);
+        return raw ? JSON.parse(raw) : null;
+      } catch {
+        return null;
+      }
+    }
+
+    function clearStoredCtx() {
+      try {
+        sessionStorage.removeItem(CTX_KEY);
+        localStorage.removeItem(CTX_KEY);
+      } catch {}
+    }
+
+    const firebaseConfig = {
+      apiKey: 'AIzaSyAEU3BZteq_OvKEWmK7GKJZAZH5zV4WTNs',
+      authDomain: 'music.a7guide.click',
+      projectId: 'a7-music-app-dz',
+      storageBucket: 'a7-music-app-dz.firebasestorage.app',
+      messagingSenderId: '311336299532',
+      appId: '1:311336299532:web:87de6d86f7bb0c755a1229',
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+
+    const qs = new URLSearchParams(window.location.search);
+    const qRedirectUri = qs.get('redirect_uri');
+    const qState = qs.get('state') || '';
+    const qIncludeYt = qs.get('include_youtube') !== '0';
+    const qLang = qs.get('lang') || '';
+    const qLoginHint = qs.get('login_hint') || '';
+
+    async function run() {
+      try {
+        await setPersistence(auth, browserLocalPersistence);
+      } catch {}
+
+      try {
+        const result = await getRedirectResult(auth);
+        const ctx = readStoredCtx();
+
+        if (result) {
+          const cred = GoogleAuthProvider.credentialFromResult(result);
+          const accessToken = cred?.accessToken || result?._tokenResponse?.oauthAccessToken || '';
+          const idToken = cred?.idToken || result?._tokenResponse?.oauthIdToken || '';
+          const grantedScope =
+            result?._tokenResponse?.rawUserInfo ||
+            result?.user?.providerData?.[0]?.providerId ||
+            '';
+
+          clearStoredCtx();
+
+          if (ctx && isSafeRedirect(ctx.redirectUri)) {
+            sendBackToApp(ctx.redirectUri, {
+              access_token: accessToken,
+              id_token: idToken,
+              state: ctx.state || '',
+              has_yt: ctx.includeYt ? '1' : '0',
+              scope: grantedScope,
+            });
+            return;
+          }
+
+          spinnerEl.classList.add('hidden');
+          statusEl.textContent = 'Signed in. You may return to A7 Music.';
+          return;
+        }
+
+        // No redirect result yet -> check if returning with stored ctx after user backed out
+        if (ctx && ctx.started && !qRedirectUri) {
+          const returnUri = ctx.redirectUri;
+          const st = ctx.state || '';
+          clearStoredCtx();
+          if (isSafeRedirect(returnUri)) {
+            sendBackToApp(returnUri, { error: 'OAUTH_CANCELLED', state: st });
+            return;
+          }
+        }
+
+        // Fresh invocation from mobile app
+        if (qRedirectUri && isSafeRedirect(qRedirectUri)) {
+          const nextCtx = {
+            redirectUri: qRedirectUri,
+            state: qState,
+            includeYt: qIncludeYt,
+            started: true,
+            ts: Date.now(),
+          };
+          try {
+            sessionStorage.setItem(CTX_KEY, JSON.stringify(nextCtx));
+            localStorage.setItem(CTX_KEY, JSON.stringify(nextCtx));
+          } catch {}
+
+          // Clean URL query params before Firebase signInWithRedirect so return URL matches clean origin
+          if (window.history && window.history.replaceState) {
+            window.history.replaceState({}, document.title, '/auth-bridge.html');
+          }
+
+          await signOut(auth).catch(() => {});
+
+          const provider = new GoogleAuthProvider();
+          provider.addScope('profile');
+          provider.addScope('email');
+          if (qIncludeYt) {
+            provider.addScope('https://www.googleapis.com/auth/youtube.readonly');
+          }
+          const customParams = {
+            prompt: 'select_account',
+            include_granted_scopes: 'true',
+          };
+          if (qLoginHint) customParams.login_hint = qLoginHint;
+          if (qLang) customParams.hl = qLang;
+          provider.setCustomParameters(customParams);
+
+          await signInWithRedirect(auth, provider);
+          return;
+        }
+
+        spinnerEl.classList.add('hidden');
+        statusEl.textContent = 'Invalid or missing return link.';
+      } catch (err) {
+        const ctx = readStoredCtx();
+        clearStoredCtx();
+        const errCode = err?.code || err?.message || 'OAUTH_FAILED';
+        if (ctx && isSafeRedirect(ctx.redirectUri)) {
+          sendBackToApp(ctx.redirectUri, { error: errCode, state: ctx.state || '' });
+          return;
+        }
+        spinnerEl.classList.add('hidden');
+        headingEl.textContent = 'Sign In Interrupted';
+        statusEl.textContent = 'Could not complete sign in. Please return to A7 Music and try again.';
+      }
+    }
+
+    run();
+  </script>
+</body>
+</html>

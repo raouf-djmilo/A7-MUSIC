@@ -14,4 +14,7 @@ node_modules
 .expo/
 dist/
 dist-ota/
+dist-ota-check/
+.firebase/
+.env.local
 watch.htm

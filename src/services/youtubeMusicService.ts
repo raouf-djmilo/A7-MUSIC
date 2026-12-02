@@ -80,6 +80,12 @@ export function getHighResYouTubeAvatar(url?: string | null): string {
   let highRes = url.trim();
   if (highRes.startsWith('//')) {
     highRes = `https:${highRes}`;
+  } else if (highRes.startsWith('http://')) {
+    highRes = `https://${highRes.slice(7)}`;
+  }
+  // Keep signed URL query parameters untouched so CDN never returns 403
+  if (highRes.includes('sqp=') || highRes.includes('Signature=')) {
+    return highRes;
   }
   const hasPortraitCrop = /=w\d+-h\d+[^?&]*-p\b/.test(highRes);
   if (highRes.includes('=s')) {
@@ -87,7 +93,7 @@ export function getHighResYouTubeAvatar(url?: string | null): string {
   } else if (highRes.includes('=w')) {
     highRes = highRes.replace(
       /=w\d+-h\d+[^?&]*/,
-      hasPortraitCrop ? '=w1200-h1200-p-l90-rj' : '=w1200-h1200-c-k-c0x00ffffff-no-rj'
+      hasPortraitCrop ? '=w1200-h1200-p-l95-rj' : '=w1200-h1200-l95-rj'
     );
   }
   return highRes;
@@ -1253,7 +1259,8 @@ export async function searchYouTubePlaylists(query: string): Promise<ArtistAlbum
         if (cleanTitle.length > 1 && !seen.has(lower)) {
           seen.add(lower);
           const thumbs = p.thumbnails?.[0]?.thumbnails || [];
-          const cover = thumbs.length > 0 ? thumbs[thumbs.length - 1]?.url : '';
+          const rawCover = thumbs.length > 0 ? thumbs[thumbs.length - 1]?.url : '';
+          const cover = rawCover ? getHighResYouTubeAvatar(rawCover) : '';
           const videoCountText = p.videoCount || p.itemCountText?.runs?.[0]?.text || '';
           const count = parseInt(String(videoCountText).replace(/[^\d]/g, ''), 10) || 0;
           const yearMatch = rawTitle.match(/\b(19\d\d|20\d\d)\b/);
@@ -1282,7 +1289,8 @@ export async function searchYouTubePlaylists(query: string): Promise<ArtistAlbum
         if (cleanTitle.length > 1 && !seen.has(lower)) {
           seen.add(lower);
           const thumbs = l.contentImage?.collectionThumbnailViewModel?.primaryThumbnail?.thumbnailViewModel?.image?.sources || [];
-          const cover = thumbs.length > 0 ? thumbs[thumbs.length - 1]?.url : '';
+          const rawCover = thumbs.length > 0 ? thumbs[thumbs.length - 1]?.url : '';
+          const cover = rawCover ? getHighResYouTubeAvatar(rawCover) : '';
           results.push({
             id: l.contentId,
             title: cleanTitle,
@@ -1585,11 +1593,8 @@ export async function fetchPlaylistOrAlbumDetails(
           if (artRun) albumArtist = artRun;
           const thumbs = header.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
           if (thumbs.length > 0) {
-            let c = thumbs[thumbs.length - 1].url;
-            if (c.includes('=w') || c.includes('=s')) {
-              c = c.replace(/=w\d+-h\d+[^?&]*/, '=w800-h800-l90-rj').replace(/=s\d+[^?&]*/, '=s800-c-k-c0x00ffffff-no-rj');
-            }
-            albumCover = c;
+            const raw = thumbs[thumbs.length - 1].url;
+            albumCover = getHighResYouTubeAvatar(raw) || albumCover;
           }
         }
 
@@ -1610,10 +1615,8 @@ export async function fetchPlaylistOrAlbumDetails(
             }
             const trackArtist = flexCols[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.[0]?.text || albumArtist;
             const thumbs = it.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
-            let thumb = thumbs.slice(-1)[0]?.url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
-            if (thumb.includes('=w') || thumb.includes('=s')) {
-              thumb = thumb.replace(/=w\d+-h\d+[^?&]*/, '=w400-h400-l90-rj').replace(/=s\d+[^?&]*/, '=s400-c-k-c0x00ffffff-no-rj');
-            }
+            const rawThumb = thumbs.slice(-1)[0]?.url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+            const thumb = getHighResYouTubeAvatar(rawThumb) || rawThumb;
 
             if (title && videoId) {
               tracks.push({
@@ -2498,5 +2501,113 @@ export async function resolveTrackAlbumAsync(track: {
     };
   }
   return null;
+}
+
+/**
+ * Extracts a YouTube / YouTube Music playlist ID from a shared URL or raw ID.
+ */
+export function extractYouTubePlaylistId(input: string): string | null {
+  const raw = (input || '').trim();
+  if (!raw) return null;
+
+  const listMatch = raw.match(/[?&]list=([a-zA-Z0-9_-]+)/);
+  if (listMatch?.[1]) return listMatch[1];
+
+  const browseMatch = raw.match(/\/browse\/(VL[a-zA-Z0-9_-]+)/);
+  if (browseMatch?.[1]) return browseMatch[1].replace(/^VL/, '');
+
+  if (/^(PL|OLAK5uy_|RDCLAK|RDAMPL|UU|FL)[a-zA-Z0-9_-]{6,}$/.test(raw)) {
+    return raw;
+  }
+  return null;
+}
+
+/**
+ * Queries YouTube Music's public `youtubei/v1/next` Automix endpoint (RDAMVM)
+ * to retrieve real YouTube Music "Up Next" radio recommendations for any track,
+ * without requiring sensitive OAuth scopes.
+ */
+export async function fetchYouTubeUpNextRadio(
+  seedVideoId: string,
+  limit: number = 25
+): Promise<Track[]> {
+  const vid = (seedVideoId || '').trim();
+  if (!vid) return [];
+
+  try {
+    const res = await fetch('https://music.youtube.com/youtubei/v1/next', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+        Referer: 'https://music.youtube.com/',
+      },
+      body: JSON.stringify({
+        context: {
+          client: {
+            clientName: 'WEB_REMIX',
+            clientVersion: '1.20240101.01.00',
+            hl: 'en',
+            gl: 'US',
+          },
+        },
+        videoId: vid,
+        playlistId: `RDAMVM${vid}`,
+        isAudioOnly: true,
+        enablePersistentPlaylistPanel: true,
+      }),
+    });
+
+    if (!res.ok) return [];
+    const data = await res.json();
+
+    const tracks: Track[] = [];
+    const seen = new Set<string>([vid]);
+
+    const walk = (node: any) => {
+      if (!node || typeof node !== 'object' || tracks.length >= limit) return;
+
+      if (node.playlistPanelVideoRenderer) {
+        const it = node.playlistPanelVideoRenderer;
+        const itemVid = it.videoId;
+        if (itemVid && !seen.has(itemVid)) {
+          seen.add(itemVid);
+          const rawTitle = it.title?.runs?.map((r: any) => r.text).join('') || '';
+          const rawArtist =
+            it.longBylineText?.runs?.[0]?.text ||
+            it.shortBylineText?.runs?.[0]?.text ||
+            'Artist';
+          const durText = it.lengthText?.runs?.[0]?.text || '';
+          const thumbs = it.thumbnail?.thumbnails || [];
+          const rawThumb = thumbs.length > 0 ? thumbs[thumbs.length - 1]?.url : undefined;
+
+          if (rawTitle) {
+            tracks.push({
+              videoId: itemVid,
+              title: rawTitle,
+              artist: cleanArtistName(rawArtist) || rawArtist,
+              thumbnail: getHighResThumbnail(itemVid, rawThumb),
+              duration: parseDurationText(durText) || 200,
+              isOfficial: true,
+            });
+          }
+        }
+        return;
+      }
+
+      if (Array.isArray(node)) {
+        for (const item of node) walk(item);
+      } else {
+        for (const key of Object.keys(node)) walk(node[key]);
+      }
+    };
+
+    walk(data);
+    return tracks;
+  } catch (err) {
+    console.warn('[YouTubeMusicService] fetchYouTubeUpNextRadio non-fatal:', err);
+    return [];
+  }
 }
 

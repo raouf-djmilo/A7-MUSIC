@@ -1,8 +1,15 @@
 import React, { useState, useEffect, useMemo, memo } from 'react';
-import { View, StyleSheet, StyleProp, ViewStyle } from 'react-native';
+import { View, Text, StyleSheet, StyleProp, ViewStyle } from 'react-native';
 import { Image, ImageContentFit } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
+import Svg, { Circle } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../../../theme/ThemeContext';
+import { getTrackAtmosphericTint } from '../../../services/atmosphericColorEngine';
+import {
+  fetchSmartArtworkRecoveryAsync,
+  sanitizeArtworkUrl,
+} from '../../../utils/artworkHelper';
 
 export interface CachedArtworkProps {
   /** Single image URL string */
@@ -11,49 +18,73 @@ export interface CachedArtworkProps {
   source?: any;
   /** Unique recyclingKey per card to eliminate flicker during fast scrolling */
   recyclingKey?: string;
+  /** Semantic metadata enabling smart cover recovery & music-matched fallback covers */
+  title?: string;
+  artist?: string;
+  videoId?: string;
+  mediaType?: 'track' | 'album' | 'artist';
   /** Container dimensions and styling (width, height, flex) */
   style?: StyleProp<ViewStyle>;
   borderRadius?: number;
   contentFit?: ImageContentFit;
   isDark?: boolean;
   priority?: 'low' | 'normal' | 'high';
+  allowDownscaling?: boolean;
   fallbackIcon?: keyof typeof Ionicons.glyphMap;
   fallbackIconSize?: number;
 }
 
+const getCoverMonogram = (title?: string, artist?: string): string => {
+  const clean = (title || artist || '')
+    .replace(/[\(\[\{].*?[\)\]\}]/g, '')
+    .trim();
+  if (!clean) return '';
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0] || ''}${words[1][0] || ''}`.toUpperCase();
+  }
+  return clean.slice(0, 2).toUpperCase();
+};
+
 /**
- * 🖼️ State-Driven Sequential Cascade CachedArtwork (Exclusively expo-image)
- * - Solves the expo-image 404 limitation: sequentially tests URLs on onError
- * - Tiers: 1200x1200bb Studio -> maxresdefault -> hq720 -> hqdefault -> original thumbnail
- * - Automatically advances to the next working tier in milliseconds
- * - Fallback note icon (♪) ONLY rendered if all candidate URLs fail
+ * State-Driven Sequential Cascade CachedArtwork (Exclusively expo-image)
+ * - Tests every fallback URL tier cleanly without broken blanks.
+ * - Automatically triggers smart catalog/YouTube recovery when URLs are empty or 404.
+ * - Never renders dead flat grey boxes: renders a sleek music-DNA vinyl gradient card
+ *   tied to the song/album metadata while recovering or when offline without artwork.
  */
 export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
   ({
     uri,
     source,
     recyclingKey,
+    title,
+    artist,
+    videoId,
+    mediaType = 'track',
     style,
     borderRadius = 8,
     contentFit = 'cover',
     isDark: isDarkProp,
     priority = 'high',
+    allowDownscaling = false,
     fallbackIcon = 'musical-note',
     fallbackIconSize = 22,
   }) => {
     const { isDark: contextDark } = useTheme();
     const isDark = isDarkProp ?? contextDark;
 
-    // 1. Flatten all candidate URLs into a prioritized, de-duplicated string array
+    const [recoveredUri, setRecoveredUri] = useState<string | null>(null);
+
     const urls: string[] = useMemo(() => {
       const list: string[] = [];
       const seen = new Set<string>();
 
       const addUrl = (candidate: any) => {
         if (!candidate) return;
-        if (typeof candidate === 'string' && candidate.trim().length > 0) {
-          const clean = candidate.trim();
-          if (!seen.has(clean)) {
+        if (typeof candidate === 'string') {
+          const clean = sanitizeArtworkUrl(candidate);
+          if (clean && !seen.has(clean)) {
             seen.add(clean);
             list.push(clean);
           }
@@ -71,31 +102,78 @@ export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
 
       addUrl(source);
       addUrl(uri);
+      if (recoveredUri) addUrl(recoveredUri);
       return list;
-    }, [source, uri]);
+    }, [source, uri, recoveredUri]);
 
     const [tierIndex, setTierIndex] = useState(0);
     const [hasError, setHasError] = useState(false);
 
-    // Reset tier index whenever the item/URL set changes
-    const urlsKey = recyclingKey || urls[0] || 'empty';
+    const urlsSignature = urls.join('|');
+    const resetKey = `${recyclingKey || ''}::${urlsSignature}`;
+
     useEffect(() => {
       setTierIndex(0);
       setHasError(false);
-    }, [urlsKey]);
+    }, [resetKey]);
+
+    // Clear recovered URI only when semantic identity changes
+    const identityKey = `${recyclingKey || ''}::${videoId || ''}::${title || ''}::${artist || ''}`;
+    useEffect(() => {
+      setRecoveredUri(null);
+    }, [identityKey]);
 
     const currentUri = urls[tierIndex] || null;
     const isExhausted = !currentUri || hasError;
 
+    // Trigger smart catalog recovery automatically if URL was empty or all initial tiers failed
+    useEffect(() => {
+      if (!isExhausted || recoveredUri) return;
+      if (!title && !artist && !videoId) return;
+
+      let active = true;
+      fetchSmartArtworkRecoveryAsync({
+        title,
+        artist,
+        videoId,
+        mediaType,
+      })
+        .then((found) => {
+          if (active && found) {
+            setRecoveredUri(found);
+          }
+        })
+        .catch(() => {});
+
+      return () => {
+        active = false;
+      };
+    }, [isExhausted, recoveredUri, title, artist, videoId, mediaType]);
+
     const handleTierError = () => {
       if (tierIndex < urls.length - 1) {
-        // Sequentially cascade to the next tier (e.g. maxres 404 -> test hq720 or hqdefault)
         setTierIndex((prev) => prev + 1);
       } else {
-        // All tiers exhausted
         setHasError(true);
       }
     };
+
+    const smartTint = useMemo(
+      () =>
+        getTrackAtmosphericTint(
+          {
+            videoId: videoId || recyclingKey || title || 'track',
+            title: title || '',
+            artist: artist || '',
+            thumbnail: uri || '',
+            duration: 0,
+          },
+          true
+        ),
+      [videoId, recyclingKey, title, artist, uri]
+    );
+
+    const monogram = useMemo(() => getCoverMonogram(title, artist), [title, artist]);
 
     return (
       <View
@@ -103,17 +181,63 @@ export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
           styles.container,
           {
             borderRadius,
-            backgroundColor: isDark ? '#1C1F26' : '#E5E7EB',
+            backgroundColor: smartTint.mid || (isDark ? '#141822' : '#E2E8F0'),
           },
           style,
         ]}
       >
         {isExhausted ? (
-          <Ionicons
-            name={fallbackIcon}
-            size={fallbackIconSize}
-            color={isDark ? 'rgba(255, 255, 255, 0.30)' : 'rgba(0, 0, 0, 0.25)'}
-          />
+          <View style={StyleSheet.absoluteFill}>
+            <LinearGradient
+              colors={[smartTint.accent, smartTint.top, smartTint.bottom]}
+              locations={[0, 0.48, 1]}
+              start={{ x: 0.1, y: 0 }}
+              end={{ x: 0.9, y: 1 }}
+              style={StyleSheet.absoluteFill}
+            />
+            <Svg
+              width="100%"
+              height="100%"
+              viewBox="0 0 100 100"
+              style={StyleSheet.absoluteFill}
+            >
+              <Circle
+                cx={50}
+                cy={50}
+                r={36}
+                stroke="rgba(255,255,255,0.16)"
+                strokeWidth={1.5}
+                fill="none"
+              />
+              <Circle
+                cx={50}
+                cy={50}
+                r={22}
+                stroke="rgba(255,255,255,0.22)"
+                strokeWidth={1.2}
+                fill="rgba(0,0,0,0.14)"
+              />
+            </Svg>
+            <View style={styles.smartFallbackCenter} pointerEvents="none">
+              {monogram ? (
+                <Text
+                  style={[
+                    styles.smartMonogram,
+                    { fontSize: Math.max(13, Math.round(fallbackIconSize * 0.86)) },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {monogram}
+                </Text>
+              ) : (
+                <Ionicons
+                  name={fallbackIcon}
+                  size={fallbackIconSize}
+                  color="rgba(255,255,255,0.88)"
+                />
+              )}
+            </View>
+          </View>
         ) : (
           <Image
             source={{ uri: currentUri }}
@@ -121,8 +245,9 @@ export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
             style={StyleSheet.absoluteFill}
             contentFit={contentFit}
             priority={priority}
+            allowDownscaling={allowDownscaling}
             cachePolicy="memory-disk"
-            transition={140}
+            transition={110}
             onError={handleTierError}
           />
         )}
@@ -132,9 +257,14 @@ export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
   (prev, next) =>
     prev.uri === next.uri &&
     prev.source === next.source &&
+    prev.title === next.title &&
+    prev.artist === next.artist &&
+    prev.videoId === next.videoId &&
+    prev.mediaType === next.mediaType &&
     prev.borderRadius === next.borderRadius &&
     prev.contentFit === next.contentFit &&
     prev.recyclingKey === next.recyclingKey &&
+    prev.allowDownscaling === next.allowDownscaling &&
     prev.isDark === next.isDark
 );
 
@@ -143,6 +273,23 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  smartFallbackCenter: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  smartMonogram: {
+    color: '#FFFFFF',
+    fontWeight: '900',
+    letterSpacing: -0.5,
+    textShadowColor: 'rgba(0,0,0,0.28)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 3,
   },
 });
 

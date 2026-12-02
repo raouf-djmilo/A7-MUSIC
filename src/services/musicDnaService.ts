@@ -1,16 +1,22 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { saveFirebaseMusicDna } from './firebaseMusicDb';
+import { saveFirebaseMusicDna, getFirebaseMusicDna } from './firebaseMusicDb';
 import { Track } from '../store/useAudioStore';
 import {
   searchYouTubeMusic,
   cleanArtistName,
   extractGenuineArtist,
   isFakeArtistChannel,
+  fetchYouTubeUpNextRadio,
 } from './youtubeMusicService';
 import { getUniversalStudioArtwork, getUniversalArtistAvatar } from '../utils/artworkHelper';
 import { CURATED_TRACKS } from '../data/curatedMusic';
 import { getRegionProfile, getRegionSeedQueries } from './regionService';
 import { useNetworkStore } from './networkService';
+import {
+  getCachedYouTubeTasteProfile,
+  getCachedYouTubeTasteProfileSync,
+} from './youtubeAccountSyncService';
+import { learnFromSignal, loadDeepTasteGraph } from './recommendation/tasteLearningEngine';
 
 // ── Dynamic Rotating Seed Pools (Zero Fixed Artists, Zero Sport/Gym Bias!) ──
 const SEED_POOLS = {
@@ -126,6 +132,7 @@ class MusicDnaEngine {
       this.cachedFeed = null;
       this.lastFeedCachedAt = 0;
       this.loadLocalProfile();
+      loadDeepTasteGraph(nextId).catch(() => {});
     }
   }
 
@@ -144,6 +151,21 @@ class MusicDnaEngine {
         const parsed: TrackTelemetry[] = JSON.parse(telemetryRaw);
         this.telemetryMap.clear();
         parsed.forEach((t) => this.telemetryMap.set(t.videoId, t));
+      }
+
+      // If signed in on a fresh device (empty local telemetry), restore cloud Music DNA automatically
+      if (this.activeUserId && this.activeUserId !== 'guest' && this.telemetryMap.size === 0) {
+        try {
+          const cloudDna = await getFirebaseMusicDna(this.activeUserId);
+          if (cloudDna?.telemetry && Array.isArray(cloudDna.telemetry) && cloudDna.telemetry.length > 0) {
+            cloudDna.telemetry.forEach((t: TrackTelemetry) => {
+              if (t?.videoId) this.telemetryMap.set(t.videoId, t);
+            });
+            await this.persistLocalTelemetry();
+          }
+        } catch {
+          // Non-fatal offline or cold-start error
+        }
       }
 
       if (feedRaw) {
@@ -228,10 +250,14 @@ class MusicDnaEngine {
     // Persist locally in background (non-blocking)
     this.persistLocalTelemetry();
 
-    // Trigger Cloud sync if 5 new plays reached
-    if (this.newPlaysSinceSync >= 5 && this.activeUserId !== 'guest') {
+    // Feed real-time signal into the self-learning Home recommendation graph
+    const normalizedSig = signal === 'completion' ? 'complete' : signal;
+    learnFromSignal(this.activeUserId, { track }, normalizedSig).catch(() => {});
+
+    // Trigger Cloud sync if 8 new plays reached (keeps Firestore write rate lean)
+    if (this.newPlaysSinceSync >= 8 && this.activeUserId !== 'guest') {
       this.newPlaysSinceSync = 0;
-      this.syncWithSupabase();
+      this.syncWithFirebase();
       // Also re-trigger dynamic discovery in background to refresh feed with latest tastes
       this.discoverLiveFeeds('All', true).catch(() => { });
     }
@@ -247,9 +273,9 @@ class MusicDnaEngine {
   }
 
   /**
-   * Non-blocking background sync with Supabase `user_music_dna` table
+   * Non-blocking background sync with Firestore `music_dna` collection
    */
-  private async syncWithSupabase() {
+  private async syncWithFirebase() {
     try {
       if (!this.activeUserId || this.activeUserId === 'guest') return;
 
@@ -274,23 +300,75 @@ class MusicDnaEngine {
     }
   }
 
+  /**
+   * Bulk-seeds taste telemetry from imported YouTube playlists or calibrated favorite artists
+   * without requiring sensitive OAuth scopes.
+   */
+  public async seedTasteTracks(tracks: Track[]): Promise<void> {
+    if (!Array.isArray(tracks) || tracks.length === 0) return;
+    await this.loadLocalProfile();
+
+    const now = Date.now();
+    for (const tr of tracks.slice(0, 40)) {
+      if (!tr?.videoId || !tr?.title) continue;
+      const cleanArt = cleanArtistName(tr.artist || '') || 'Artist';
+      const existing = this.telemetryMap.get(tr.videoId);
+      if (existing) {
+        existing.isLiked = true;
+        existing.plays = Math.max(existing.plays, 2);
+        existing.lastPlayedTimestamp = now;
+        this.telemetryMap.set(tr.videoId, existing);
+      } else {
+        this.telemetryMap.set(tr.videoId, {
+          videoId: tr.videoId,
+          title: tr.title,
+          artist: cleanArt,
+          thumbnail: tr.thumbnail || '',
+          duration: tr.duration || 180,
+          plays: 2,
+          completions: 1,
+          skips: 0,
+          isLiked: true,
+          lastPlayedTimestamp: now,
+        });
+      }
+    }
+
+    this.lastFeedCachedAt = 0;
+    await this.persistLocalTelemetry();
+    if (this.activeUserId && this.activeUserId !== 'guest') {
+      this.syncWithFirebase().catch(() => {});
+    }
+  }
+
   public getRankedTelemetryTracks(): TrackTelemetry[] {
     const list = Array.from(this.telemetryMap.values());
     return list.sort((a, b) => this.calculateTrackScore(b) - this.calculateTrackScore(a));
   }
 
   /**
-   * Top-20 Ranked Artists learned from on-device telemetry (identical for Guests & Signed-In Users)
+   * Top-20 Ranked Artists learned from on-device telemetry + YouTube Account Sync (when Google signed in)
    */
   public getTopRankedArtists(limit: number = 20): { name: string; score: number }[] {
     const ranked = this.getRankedTelemetryTracks();
-    if (ranked.length === 0) return [];
-
     const artistScores: Record<string, number> = {};
+
     for (const t of ranked) {
       const a = cleanArtistName(t.artist);
       if (a && a !== 'Artist' && !isFakeArtistChannel(a)) {
         artistScores[a] = (artistScores[a] || 0) + this.calculateTrackScore(t);
+      }
+    }
+
+    if (this.activeUserId && this.activeUserId !== 'guest') {
+      const ytTaste = getCachedYouTubeTasteProfileSync(this.activeUserId);
+      if (ytTaste?.artistWeights) {
+        for (const [artistName, weight] of Object.entries(ytTaste.artistWeights)) {
+          const clean = cleanArtistName(artistName);
+          if (clean && clean !== 'Artist' && !isFakeArtistChannel(clean)) {
+            artistScores[clean] = (artistScores[clean] || 0) + weight * 15;
+          }
+        }
       }
     }
 
@@ -346,15 +424,30 @@ class MusicDnaEngine {
     try {
       const region = await getRegionProfile();
       const regionSeeds = getRegionSeedQueries(region);
-      const signatureArtist = this.getTopSignatureArtist();
+      const ytTaste =
+        this.activeUserId && this.activeUserId !== 'guest'
+          ? await getCachedYouTubeTasteProfile(this.activeUserId).catch(() => null)
+          : null;
+      const signatureArtist =
+        this.getTopSignatureArtist() ||
+        (ytTaste?.topArtists?.length ? ytTaste.topArtists[0] : null);
 
-      // Build 100% dynamic queries from user taste OR regional/auto-random charts
-      const cadenceQuery = pickRandomSeed(regionSeeds.energy.length > 0 ? regionSeeds.energy : SEED_POOLS.cadence);
-      const signatureQuery = signatureArtist
-        ? `${signatureArtist} ${Math.random() > 0.5 ? 'popular official songs' : 'radio mix'}`
-        : pickRandomSeed(regionSeeds.stations);
+      // Build 100% dynamic queries from YouTube Account Taste (signed-in) OR Guest DNA + Region
+      const cadenceQuery =
+        ytTaste?.topArtists && ytTaste.topArtists.length > 1
+          ? `${ytTaste.topArtists[1]} similar artists mix`
+          : pickRandomSeed(regionSeeds.energy.length > 0 ? regionSeeds.energy : SEED_POOLS.cadence);
+      const signatureQuery =
+        ytTaste?.seedQueries?.length && Math.random() > 0.35
+          ? pickRandomSeed(ytTaste.seedQueries)
+          : signatureArtist
+            ? `${signatureArtist} ${Math.random() > 0.5 ? 'popular official songs' : 'radio mix'}`
+            : pickRandomSeed(regionSeeds.stations);
       const chillQuery = pickRandomSeed(regionSeeds.chill.length > 0 ? regionSeeds.chill : SEED_POOLS.chill);
-      const energyQuery = pickRandomSeed(SEED_POOLS.cadence);
+      const energyQuery =
+        ytTaste?.topArtists && ytTaste.topArtists.length > 2
+          ? `${ytTaste.topArtists[2]} hits official`
+          : pickRandomSeed(SEED_POOLS.energy);
       const trendingQuery = pickRandomSeed(regionSeeds.trending.length > 0 ? regionSeeds.trending : SEED_POOLS.trending);
 
       // Safe query runner to isolate failures and avoid whole batch rejection
@@ -367,11 +460,26 @@ class MusicDnaEngine {
         }
       };
 
-      // ── BATCH 1: High Priority (Above-the-Fold: Signature Artist & 160 BPM Stride) ──
-      const [signatureTracks, cadenceTracks] = await Promise.all([
+      const topSeedTrack = this.getRankedTelemetryTracks()[0];
+      const upNextSeedId = topSeedTrack?.videoId || ytTaste?.likedMusicTracks?.[0]?.videoId || '';
+
+      // ── BATCH 1: High Priority (Signature Artist + Up-Next Graph + Secondary Mix) ──
+      const [rawSignatureTracks, cadenceTracks, upNextTracks] = await Promise.all([
         safeSearch(signatureQuery),
         safeSearch(cadenceQuery),
+        upNextSeedId
+          ? fetchYouTubeUpNextRadio(upNextSeedId, 12).catch(() => [] as Track[])
+          : Promise.resolve([] as Track[]),
       ]);
+
+      const sigSeen = new Set<string>();
+      const signatureTracks: Track[] = [];
+      for (const tr of [...upNextTracks.slice(0, 6), ...rawSignatureTracks]) {
+        if (tr?.videoId && !sigSeen.has(tr.videoId)) {
+          sigSeen.add(tr.videoId);
+          signatureTracks.push(tr);
+        }
+      }
 
       // ── STAGGER DELAY: 280ms pause to eliminate YouTube HTTP 429 rate limit ──
       await new Promise((resolve) => setTimeout(resolve, 280));
@@ -410,8 +518,15 @@ class MusicDnaEngine {
           })
         );
 
+      const ytLikedPool = ytTaste?.likedMusicTracks?.length
+        ? shuffleArray(ytTaste.likedMusicTracks).slice(0, 12)
+        : [];
       const replayTracks =
-        rankedScored.length >= 3 ? rankedScored : trendingTracks.slice(0, 10);
+        rankedScored.length >= 3
+          ? rankedScored
+          : ytLikedPool.length >= 3
+            ? ytLikedPool
+            : trendingTracks.slice(0, 10);
 
       // 2. Assemble the 5 Spotify-Grade Mood Clusters (Real track covers & Spotify accent badges)
       // Distinct cover picker to ensure 100% visual variety so no two mix cards show duplicate covers
@@ -493,18 +608,22 @@ class MusicDnaEngine {
         {
           id: 'cluster-replay',
           key: 'replay',
-          title: 'Pop Mix',
+          title: ytLikedPool.length > 0 ? 'YouTube Likes Mix' : 'Replay Mix',
           badgeColor: '#FF9CE3',
-          subtitle: buildMixSubtitle(replayTracks, 'Your most played anthems'),
+          subtitle:
+            ytLikedPool.length > 0
+              ? 'Inspired by your YouTube likes'
+              : buildMixSubtitle(replayTracks, 'Your most played anthems'),
           artwork: pickDistinctCover(replayTracks, 4),
           tracks: replayTracks.slice(0, 12),
         },
       ];
 
       // 3. Quick Jump 2x3 Grid (6 items)
-      // Dynamic Randomizer & Shuffler: break the static 5-track loop completely
+      // Dynamic Randomizer & Shuffler: blend YouTube likes when signed in + fresh discovery
       const quickJumpTracks: Track[] = [];
       const combinedPool = shuffleArray([
+        ...ytLikedPool.slice(0, 4),
         ...signatureTracks,
         ...trendingTracks,
         ...replayTracks,
@@ -524,21 +643,22 @@ class MusicDnaEngine {
         }
       }
 
-      // 4. "Picked for you" Featured Track (Dynamic selection from top pool)
+      // 4. "Picked for you" Featured Track (Dynamic selection from YouTube/signature pool)
       const candidatePicks = shuffleArray([
         ...signatureTracks.slice(0, 3),
+        ...ytLikedPool.slice(0, 3),
         ...trendingTracks.slice(0, 3),
       ]);
       const pickedForYou = candidatePicks[0] || quickJumpTracks[0] || null;
 
       // 5. Favourite Artists Extraction (Guaranteed studio portraits, 0 letter circles!)
-      // Strict protocol: Filter out fake channels (e.g. 'Music Spring', 'Remix & Co')
-      const artistMap = new Map<string, { name: string; avatar: string; isOfficial: boolean }>();
+      // Strict protocol: Seed with YouTube subscribed/liked artists when signed in, plus official discovered artists
       const allDiscovered = [
         ...signatureTracks,
         ...trendingTracks,
         ...cadenceTracks,
         ...chillTracks,
+        ...ytLikedPool,
       ];
 
       // Normalize helper for deduplicating artists
@@ -548,8 +668,28 @@ class MusicDnaEngine {
       // Official Artists ONLY (exclude generic/fan/random YouTube uploader channels)
       const artistTracksMap = new Map<string, { name: string; avatar: string; isOfficial: boolean; tracks: Track[] }>();
 
+      if (ytTaste?.subscribedArtists?.length) {
+        for (const sub of ytTaste.subscribedArtists.slice(0, 8)) {
+          const cleanSub = cleanArtistName(sub.name);
+          const k = cleanSub ? normKey(cleanSub) : '';
+          if (!cleanSub || cleanSub.length < 2 || isFakeArtistChannel(cleanSub) || seenArtistKeys.has(k)) {
+            continue;
+          }
+          seenArtistKeys.add(k);
+          const matchingTracks = allDiscovered.filter(
+            (t) => cleanArtistName(t.artist).toLowerCase().includes(cleanSub.toLowerCase())
+          );
+          artistTracksMap.set(k, {
+            name: cleanSub,
+            avatar: sub.avatar || getUniversalArtistAvatar(null, cleanSub),
+            isOfficial: true,
+            tracks: matchingTracks.length > 0 ? matchingTracks.slice(0, 10) : signatureTracks.slice(0, 6),
+          });
+        }
+      }
+
       for (const tr of allDiscovered) {
-        if (!tr.isOfficial) continue;
+        if (!tr.isOfficial && !ytLikedPool.some((y) => y.videoId === tr.videoId)) continue;
         const genuineName = extractGenuineArtist(tr.title, tr.artist);
         const k = genuineName ? normKey(genuineName) : '';
         if (!genuineName || genuineName.length < 3 || isFakeArtistChannel(genuineName)) {
@@ -703,21 +843,25 @@ class MusicDnaEngine {
   }
 
   /**
-   * Filter dynamic sections based on top pills
+   * Filter dynamic sections based on top pills ('All' | 'For You' | 'Trending' | 'Chill' | 'Discover')
    */
   private filterSections(
     sections: DynamicHomeSections,
     activeFilter: string
   ): DynamicHomeSections {
     let filteredMixes = sections.topMixes;
-    if (activeFilter === 'Workout 160 BPM') {
+    if (activeFilter === 'For You') {
+      filteredMixes = sections.topMixes.filter((c) => c.key === 'signature' || c.key === 'replay');
+    } else if (activeFilter === 'Trending') {
       filteredMixes = sections.topMixes.filter((c) => c.key === 'cadence' || c.key === 'energy');
-    } else if (activeFilter === 'Rai DZ') {
-      filteredMixes = sections.topMixes.filter((c) => c.key === 'signature');
     } else if (activeFilter === 'Chill') {
       filteredMixes = sections.topMixes.filter((c) => c.key === 'chill');
-    } else if (activeFilter === 'Music') {
-      filteredMixes = sections.topMixes.filter((c) => c.key !== 'cadence');
+    } else if (activeFilter === 'Discover') {
+      filteredMixes = sections.topMixes.filter((c) => c.key === 'energy' || c.key === 'cadence' || c.key === 'signature');
+    }
+
+    if (filteredMixes.length === 0) {
+      filteredMixes = sections.topMixes;
     }
 
     return {

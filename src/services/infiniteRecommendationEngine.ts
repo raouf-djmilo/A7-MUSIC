@@ -1,16 +1,55 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { Track } from '../store/useAudioStore';
-import { searchYouTubeMusicWithArtist, cleanArtistName } from './youtubeMusicService';
+import {
+  searchYouTubeMusicWithArtist,
+  cleanArtistName,
+  fetchYouTubeUpNextRadio,
+} from './youtubeMusicService';
 import { getUniversalStudioArtwork, getUniversalArtistAvatar } from '../utils/artworkHelper';
+import {
+  getCachedYouTubeTasteProfile,
+  getCachedYouTubeTasteProfileSync,
+} from './youtubeAccountSyncService';
+import { clearHomeFeedCache, getHomeRecommendations } from './recommendation';
 
-const CACHE_KEY_INFINITE_RADIO = '@a7_infinite_coverflow_radio_v2';
-const CACHE_KEY_LEARNED_TASTE = '@a7_user_learned_taste_v2';
+const CACHE_KEY_INFINITE_RADIO_BASE = '@a7_infinite_coverflow_radio_v2';
+const CACHE_KEY_LEARNED_TASTE_BASE = '@a7_user_learned_taste_v2';
+
+// Strict per-account scope ('guest' when logged out, Firebase UID when signed in with Google)
+let activeRecommendationScope: string = 'guest';
+
+const getScopedRadioCacheKey = () =>
+  `${CACHE_KEY_INFINITE_RADIO_BASE}_${activeRecommendationScope}`;
+
+const getScopedTasteCacheKey = () =>
+  `${CACHE_KEY_LEARNED_TASTE_BASE}_${activeRecommendationScope}`;
 
 // Fast in-memory taste & warm lookahead buffer for 0ms card transitions
 let inMemoryTasteCache: UserLearnedTasteProfile | null = null;
 let warmPrefetchBuffer: Track[] = [];
 let warmPrefetchInFlight: Promise<void> | null = null;
 const sessionSeenVideoIds = new Set<string>();
+const sessionSkippedVideoIds = new Set<string>();
+
+export function resetInfiniteRadioSession(): void {
+  warmPrefetchBuffer = [];
+  warmPrefetchInFlight = null;
+  sessionSeenVideoIds.clear();
+  sessionSkippedVideoIds.clear();
+  inMemoryTasteCache = null;
+  clearHomeFeedCache(activeRecommendationScope).catch(() => {});
+}
+
+export async function setRecommendationUserScope(uid: string | null): Promise<void> {
+  const nextScope = uid || 'guest';
+  if (activeRecommendationScope !== nextScope) {
+    const prevScope = activeRecommendationScope;
+    activeRecommendationScope = nextScope;
+    resetInfiniteRadioSession();
+    clearHomeFeedCache(prevScope).catch(() => {});
+  }
+  await getLearnedTasteProfile().catch(() => null);
+}
 
 export type MusicVibeCategory =
   | 'algerian_rai'
@@ -116,37 +155,68 @@ function normalizeKey(str?: string): string {
  * Learns and adapts continuously based on user engagement signals
  */
 export async function getLearnedTasteProfile(): Promise<UserLearnedTasteProfile> {
-  if (inMemoryTasteCache) return inMemoryTasteCache;
-  try {
-    const raw = await AsyncStorage.getItem(CACHE_KEY_LEARNED_TASTE);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') {
-        inMemoryTasteCache = parsed;
-        return parsed;
+  let baseProfile: UserLearnedTasteProfile | null = inMemoryTasteCache;
+  if (!baseProfile) {
+    try {
+      const raw = await AsyncStorage.getItem(getScopedTasteCacheKey());
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          baseProfile = parsed;
+        }
       }
+    } catch (e) {
+      console.warn('[InfiniteRadio] Failed to read learned taste:', e);
     }
-  } catch (e) {
-    console.warn('[InfiniteRadio] Failed to read learned taste:', e);
   }
 
-  const fallback: UserLearnedTasteProfile = {
-    artistScores: {},
-    genreScores: {
-      algerian_rai: 5,
-      rap_dz: 3,
-      workout_energy: 3,
-      running_cadence: 2,
-      chill_acoustic: 2,
-      global_trending: 2,
-    },
-    topLikedArtists: [],
-    totalListens: 0,
-    skipsCount: 0,
-    lastUpdated: Date.now(),
-  };
-  inMemoryTasteCache = fallback;
-  return fallback;
+  if (!baseProfile) {
+    baseProfile = {
+      artistScores: {},
+      genreScores: {
+        algerian_rai: 2,
+        rap_dz: 2,
+        workout_energy: 1,
+        running_cadence: 1,
+        chill_acoustic: 2,
+        global_trending: 3,
+      },
+      topLikedArtists: [],
+      totalListens: 0,
+      skipsCount: 0,
+      lastUpdated: Date.now(),
+    };
+  }
+
+  // Merge live YouTube account taste weights when signed in with Google
+  if (activeRecommendationScope !== 'guest') {
+    const ytTaste =
+      getCachedYouTubeTasteProfileSync(activeRecommendationScope) ||
+      (await getCachedYouTubeTasteProfile(activeRecommendationScope).catch(() => null));
+    if (ytTaste) {
+      const mergedScores: Record<string, number> = { ...(baseProfile.artistScores || {}) };
+      for (const [artistKey, weight] of Object.entries(ytTaste.artistWeights || {})) {
+        const cleanKey = cleanArtistName(artistKey).toLowerCase();
+        if (!cleanKey) continue;
+        mergedScores[cleanKey] = Math.max(mergedScores[cleanKey] || 0, weight * 5);
+      }
+      const ytTopLower = (ytTaste.topArtists || [])
+        .map((a) => cleanArtistName(a).toLowerCase())
+        .filter(Boolean);
+      const mergedLikedArtists = Array.from(
+        new Set([...ytTopLower, ...(baseProfile.topLikedArtists || [])])
+      ).slice(0, 30);
+
+      baseProfile = {
+        ...baseProfile,
+        artistScores: mergedScores,
+        topLikedArtists: mergedLikedArtists,
+      };
+    }
+  }
+
+  inMemoryTasteCache = baseProfile;
+  return baseProfile;
 }
 
 export async function recordUserSignal(
@@ -163,6 +233,7 @@ export async function recordUserSignal(
     if (signal === 'play') {
       profile.artistScores[artistKey] = currentScore + 2;
       profile.totalListens += 1;
+      if (track.videoId) sessionSkippedVideoIds.delete(track.videoId);
     } else if (signal === 'complete') {
       profile.artistScores[artistKey] = currentScore + 5;
     } else if (signal === 'like') {
@@ -170,14 +241,16 @@ export async function recordUserSignal(
       if (!profile.topLikedArtists.includes(artistKey)) {
         profile.topLikedArtists.push(artistKey);
       }
+      if (track.videoId) sessionSkippedVideoIds.delete(track.videoId);
     } else if (signal === 'skip') {
       profile.artistScores[artistKey] = Math.max(0, currentScore - 2);
       profile.skipsCount += 1;
+      if (track.videoId) sessionSkippedVideoIds.add(track.videoId);
     }
 
     profile.lastUpdated = Date.now();
     inMemoryTasteCache = profile;
-    await AsyncStorage.setItem(CACHE_KEY_LEARNED_TASTE, JSON.stringify(profile));
+    await AsyncStorage.setItem(getScopedTasteCacheKey(), JSON.stringify(profile));
   } catch (e) {
     console.warn('[InfiniteRadio] Failed to record user signal:', e);
   }
@@ -204,6 +277,22 @@ export function analyzeUserVibe(
   let leadingArtist = activeTrack?.artist ? cleanArtistName(activeTrack.artist) : '';
   if (!leadingArtist && history.length > 0) {
     leadingArtist = cleanArtistName(history[0]?.artist) || '';
+  }
+
+  const ytSync =
+    activeRecommendationScope !== 'guest'
+      ? getCachedYouTubeTasteProfileSync(activeRecommendationScope)
+      : null;
+
+  if (!leadingArtist && ytSync?.topArtists && ytSync.topArtists.length > 0) {
+    leadingArtist = ytSync.topArtists[0];
+  }
+  if (!leadingArtist && inMemoryTasteCache) {
+    const topLearned = Object.entries(inMemoryTasteCache.artistScores || {})
+      .sort((a, b) => b[1] - a[1])[0]?.[0];
+    if (topLearned) {
+      leadingArtist = topLearned;
+    }
   }
 
   for (const t of candidatePool) {
@@ -262,10 +351,10 @@ export function analyzeUserVibe(
     }
   }
 
-  // Determine dominant category with Algerian regional affinity default
-  let vibe: MusicVibeCategory = 'algerian_rai';
+  // Determine dominant category without forced Algerian/Workout bias
+  let vibe: MusicVibeCategory = 'global_trending';
   const scores = [
-    { vibe: 'algerian_rai' as MusicVibeCategory, score: algerianCount + 2 },
+    { vibe: 'algerian_rai' as MusicVibeCategory, score: algerianCount },
     { vibe: 'rap_dz' as MusicVibeCategory, score: rapCount },
     { vibe: 'workout_energy' as MusicVibeCategory, score: energyCount },
     { vibe: 'running_cadence' as MusicVibeCategory, score: runningCount },
@@ -273,15 +362,17 @@ export function analyzeUserVibe(
   ];
 
   scores.sort((a, b) => b.score - a.score);
-  vibe = scores[0].score > 0 ? scores[0].vibe : 'algerian_rai';
+  vibe = scores[0].score > 0 ? scores[0].vibe : 'global_trending';
 
-  const queries = VIBE_ROTATING_QUERIES[vibe] || VIBE_ROTATING_QUERIES.algerian_rai;
-  const seedQuery = leadingArtist ? `${leadingArtist} official mix 2026` : pickRandom(queries);
+  const queries = VIBE_ROTATING_QUERIES[vibe] || VIBE_ROTATING_QUERIES.global_trending;
+  const seedQuery = leadingArtist
+    ? `${leadingArtist} official mix 2026`
+    : ytSync?.seedQueries?.[0] || pickRandom(queries);
 
   // Find related artists from the affinity graph
   const normalizedArtist = normalizeKey(leadingArtist);
-  let related = ARTIST_AFFINITY_GRAPH[normalizedArtist] || [];
-  if (related.length === 0) {
+  let related = normalizedArtist ? ARTIST_AFFINITY_GRAPH[normalizedArtist] || [] : [];
+  if (related.length === 0 && normalizedArtist) {
     // Search partial match in affinity graph
     for (const [key, list] of Object.entries(ARTIST_AFFINITY_GRAPH)) {
       if (normalizedArtist.includes(key) || key.includes(normalizedArtist)) {
@@ -292,8 +383,9 @@ export function analyzeUserVibe(
   }
 
   if (related.length === 0) {
-    related = ['Soolking', 'Djalil Palermo', 'Didine Canon 16', 'Cheb Khaled', 'Mouh Milano'];
-    // Derive related artists dynamically from user's history + learned taste cache (zero hardcoded artists)
+    const ytArtists = (ytSync?.topArtists || []).filter(
+      (a) => a && a.toLowerCase() !== leadingArtist.toLowerCase()
+    );
     const historyArtists = Array.from(
       new Set(
         history
@@ -307,24 +399,28 @@ export function analyzeUserVibe(
         .slice(0, 5)
         .map(([name]) => name)
       : [];
-    related = Array.from(new Set([...historyArtists, ...learnedTop]));
+    related = Array.from(new Set([...ytArtists, ...historyArtists, ...learnedTop])).filter(Boolean);
+  }
+
+  if (related.length === 0) {
+    related = ['The Weeknd', 'Billie Eilish', 'Soolking', 'Fred again..', 'Cheb Khaled'];
   }
 
   return {
     vibe,
     primaryArtist: leadingArtist,
-    regionalPreference: 'DZ',
+    regionalPreference: vibe === 'algerian_rai' || vibe === 'rap_dz' ? 'DZ' : 'GLOBAL',
     seedQuery,
     relatedArtists: related,
   };
 }
 
 /**
- * ⚡ Instant Startup Cache Protocol
+ * ⚡ Instant Startup Cache Protocol (Strictly Isolated per Google User vs Guest)
  */
 export async function getCachedInfiniteRadio(): Promise<Track[] | null> {
   try {
-    const raw = await AsyncStorage.getItem(CACHE_KEY_INFINITE_RADIO);
+    const raw = await AsyncStorage.getItem(getScopedRadioCacheKey());
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
@@ -340,7 +436,7 @@ export async function saveCachedInfiniteRadio(tracks: Track[]): Promise<void> {
   try {
     if (!tracks || tracks.length === 0) return;
     await AsyncStorage.setItem(
-      CACHE_KEY_INFINITE_RADIO,
+      getScopedRadioCacheKey(),
       JSON.stringify(tracks.slice(0, 30))
     );
   } catch (e) {
@@ -349,67 +445,54 @@ export async function saveCachedInfiniteRadio(tracks: Track[]): Promise<void> {
 }
 
 /**
- * 🌟 Dynamic Initial Fetch: Queries YouTube Music live for fresh radio seed
- * based on user taste, affinity graph and Algerian/Athletic vibes.
- * ZERO HARDCODED TRACK ARRAYS!
+ * 🌟 Dual-Mode Initial Fetch (Modular Architecture):
+ * - Signed-In Google User: YouTube Liked Music + Subscribed Channels + Playlists + on-device DNA
+ * - Guest User: Local Guest history + Likes + Followed Artists + Region Discovery
  */
 export async function fetchInitialInfiniteRadio(
   activeTrack?: Track | null,
   history: Track[] = [],
-  likedIds: string[] = []
-): Promise<Track[]> {
-  const analysis = analyzeUserVibe(activeTrack, history, likedIds);
-  const seenIds = new Set<string>();
-  const results: Track[] = [];
-
-  // 1. Maintain active track in focal slot if provided
-  if (activeTrack?.videoId) {
-    seenIds.add(activeTrack.videoId);
-    results.push(activeTrack);
+  likedIds: string[] = [],
+  options?: {
+    forceRefresh?: boolean;
+    likedTracks?: Track[];
+    followedArtists?: { id: string; name: string; avatar: string }[];
   }
-
-  // 2. Build multi-dimensional query vectors (Artist + Related Artists + Regional Pulse)
-  const relatedA = pickRandom(analysis.relatedArtists);
-  const relatedB = pickRandom(analysis.relatedArtists);
-
-  const queryList = [
-    analysis.seedQuery,
-    `${relatedA} official music`,
-    `${relatedB} hits`,
-    pickRandom(VIBE_ROTATING_QUERIES[analysis.vibe]),
-    pickRandom(VIBE_ROTATING_QUERIES.algerian_rai),
-  ];
-
+): Promise<Track[]> {
   try {
-    const searchPromises = queryList.map((q) =>
-      searchYouTubeMusicWithArtist(q).catch(() => ({ artist: null, tracks: [] }))
-    );
-    const searchResponses = await Promise.all(searchPromises);
+    const uid = activeRecommendationScope !== 'guest' ? activeRecommendationScope : null;
+    const [taste, ytTaste] = await Promise.all([
+      getLearnedTasteProfile(),
+      uid ? getCachedYouTubeTasteProfile(uid).catch(() => null) : Promise.resolve(null),
+    ]);
 
-    for (const res of searchResponses) {
-      for (const t of res.tracks) {
-        if (!t?.videoId || seenIds.has(t.videoId)) continue;
-        seenIds.add(t.videoId);
-
-        results.push({
-          ...t,
-          thumbnail: getUniversalStudioArtwork(t.thumbnail, t.title, t.artist),
-          artistAvatar: t.artistAvatar || getUniversalArtistAvatar(null, t.artist),
-        });
-
-        if (results.length >= 22) break;
+    const { batch } = await getHomeRecommendations(
+      {
+        uid,
+        activeTrack,
+        history,
+        likedTrackIds: likedIds,
+        likedTracks: options?.likedTracks,
+        followedArtists: options?.followedArtists,
+        youtubeTaste: ytTaste,
+        skippedVideoIds: sessionSkippedVideoIds,
+      },
+      {
+        activeTrack,
+        forceRefresh: options?.forceRefresh,
+        learnedArtistScores: taste.artistScores,
       }
-      if (results.length >= 22) break;
+    );
+
+    if (batch.tracks.length > 0) {
+      saveCachedInfiniteRadio(batch.tracks);
+      return batch.tracks;
     }
   } catch (e) {
     console.warn('[InfiniteRadio] Initial fetch error:', e);
   }
 
-  if (results.length > 0) {
-    saveCachedInfiniteRadio(results);
-  }
-
-  return results;
+  return [];
 }
 
 /**
@@ -460,32 +543,40 @@ async function fillWarmPrefetchBuffer(
       const effectiveVibe = vibe || analysis.vibe;
       const artist = cleanArtistName(activeTrack?.artist) || analysis.primaryArtist;
 
-      // Pick a favorite learned artist if user has strong listens
+      const ytTaste =
+        activeRecommendationScope !== 'guest'
+          ? await getCachedYouTubeTasteProfile(activeRecommendationScope).catch(() => null)
+          : null;
+
+      // Pick a favorite learned or YouTube-synced artist if available
       const learnedArtists = Object.entries(taste.artistScores)
         .filter(([, score]) => score >= 3)
         .sort((a, b) => b[1] - a[1])
         .slice(0, 6)
         .map(([name]) => name);
 
-      const relatedA = pickRandom(analysis.relatedArtists);
+      const safeRelated = analysis.relatedArtists.filter((a) => Boolean(a && a.trim()));
+      const relatedA = safeRelated.length > 0 ? pickRandom(safeRelated) : artist;
       const relatedB =
-        learnedArtists.length > 0
-          ? pickRandom(learnedArtists)
-          : pickRandom(analysis.relatedArtists);
+        ytTaste?.topArtists?.length
+          ? pickRandom(ytTaste.topArtists)
+          : learnedArtists.length > 0
+            ? pickRandom(learnedArtists)
+            : relatedA;
 
       // Fire 2 parallel diverse vectors so one overlapping result never causes a dry batch
       const primaryQueries = [
-        `${artist} radio mix 2026`,
-        `${relatedA} official music`,
-        `${artist} feat`,
+        artist ? `${artist} radio mix 2026` : pickRandom(VIBE_ROTATING_QUERIES.global_trending),
+        relatedA ? `${relatedA} official music` : pickRandom(VIBE_ROTATING_QUERIES.global_trending),
+        artist ? `${artist} feat` : pickRandom(VIBE_ROTATING_QUERIES[effectiveVibe] || VIBE_ROTATING_QUERIES.global_trending),
       ];
       const discoveryQueries = [
-        `${relatedB} top hits`,
-        pickRandom(VIBE_ROTATING_QUERIES[effectiveVibe]),
-        pickRandom(VIBE_ROTATING_QUERIES.algerian_rai),
+        relatedB ? `${relatedB} top hits` : pickRandom(VIBE_ROTATING_QUERIES.global_trending),
+        ...(ytTaste?.seedQueries?.length ? [pickRandom(ytTaste.seedQueries)] : []),
+        pickRandom(VIBE_ROTATING_QUERIES[effectiveVibe] || VIBE_ROTATING_QUERIES.global_trending),
       ];
 
-      const [resA, resB] = await Promise.all([
+      const [resA, resB, upNextTracks] = await Promise.all([
         searchYouTubeMusicWithArtist(pickRandom(primaryQueries)).catch(() => ({
           artist: null,
           tracks: [],
@@ -494,15 +585,19 @@ async function fillWarmPrefetchBuffer(
           artist: null,
           tracks: [],
         })),
+        activeTrack?.videoId
+          ? fetchYouTubeUpNextRadio(activeTrack.videoId, 14).catch(() => [] as Track[])
+          : Promise.resolve([] as Track[]),
       ]);
 
       const combinedRaw: Track[] = [];
       const localSeen = new Set<string>();
-      for (const t of [...resA.tracks, ...resB.tracks]) {
+      for (const t of [...upNextTracks, ...resA.tracks, ...resB.tracks]) {
         if (
           !t?.videoId ||
           existingIds.has(t.videoId) ||
           sessionSeenVideoIds.has(t.videoId) ||
+          sessionSkippedVideoIds.has(t.videoId) ||
           localSeen.has(t.videoId)
         ) {
           continue;
@@ -614,15 +709,15 @@ export async function fetchContextAwareNextBatch(
         relatedPeer ? `${relatedPeer} top songs official` : `${artist} feat`,
       ];
     } else if (contextName === 'Liked Songs' || contextName === 'Liked Anthems') {
-      // 2. Favorites context: explore user's learned taste profile
+      // 2. Favorites context: explore user's YouTube + learned taste profile
       const profile = await getLearnedTasteProfile();
       const topArtists = profile.topLikedArtists;
       const topArtist = topArtists.length > 0 ? pickRandom(topArtists) : artist;
 
       queryList = [
-        `${topArtist} hits official`,
-        `${artist} ${title} radio mix`,
-        pickRandom(VIBE_ROTATING_QUERIES.algerian_rai),
+        topArtist ? `${topArtist} hits official` : `${artist} hits official`,
+        artist ? `${artist} ${title} radio mix` : pickRandom(VIBE_ROTATING_QUERIES.global_trending),
+        pickRandom(VIBE_ROTATING_QUERIES.global_trending),
       ];
     } else if (contextName === 'Dashboard') {
       // 3. Home Dashboard Cover Flow: full multi-vector radio
@@ -630,16 +725,21 @@ export async function fetchContextAwareNextBatch(
     } else {
       // 4. General / Playlist / Search context: seed radio off current song
       queryList = [
-        `${artist} ${title} radio mix`,
-        `${artist} top hits`,
-        pickRandom(VIBE_ROTATING_QUERIES.workout_energy),
+        artist ? `${artist} ${title} radio mix` : `${title} radio mix`,
+        artist ? `${artist} top hits` : pickRandom(VIBE_ROTATING_QUERIES.global_trending),
+        pickRandom(VIBE_ROTATING_QUERIES.global_trending),
       ];
     }
 
     const selectedQuery = pickRandom(queryList);
-    const res = await searchYouTubeMusicWithArtist(selectedQuery);
+    const [res, upNextTracks] = await Promise.all([
+      searchYouTubeMusicWithArtist(selectedQuery).catch(() => ({ artist: null, tracks: [] as Track[] })),
+      currentTrack?.videoId
+        ? fetchYouTubeUpNextRadio(currentTrack.videoId, 12).catch(() => [] as Track[])
+        : Promise.resolve([] as Track[]),
+    ]);
 
-    for (const t of res.tracks) {
+    for (const t of [...upNextTracks, ...res.tracks]) {
       if (!t?.videoId || existingIds.has(t.videoId)) continue;
       existingIds.add(t.videoId);
 

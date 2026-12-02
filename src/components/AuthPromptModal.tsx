@@ -15,6 +15,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import { navigate } from '../navigation/navigationService';
 import { useTheme } from '../theme/ThemeContext';
+import { useLanguageStore } from '../store/useLanguageStore';
 
 const { width } = Dimensions.get('window');
 
@@ -45,6 +46,8 @@ export const AuthPromptManager = {
 
 export const AuthPromptModal = forwardRef<AuthPromptRef>((_, ref) => {
   const { isDark } = useTheme();
+  const language = useLanguageStore((s) => s.language);
+  const isAr = language === 'ar';
   const [visible, setVisible] = useState(false);
   const [options, setOptions] = useState<AuthPromptOptions>({});
 
@@ -77,12 +80,20 @@ export const AuthPromptModal = forwardRef<AuthPromptRef>((_, ref) => {
 
   if (!visible) return null;
 
-  const title = options.title || 'احتفظ ببياناتك وأغانيك المفضلة';
+  const title =
+    options.title ||
+    (isAr ? 'تسجيل الدخول عبر Google' : 'Sign in with Google');
   const subtitle =
     options.subtitle ||
-    'أنشئ حساباً مجانياً للاحتفاظ بتمارينك وقوائمك الموسيقية لتصل إليها في أي وقت ومن أي هاتف.';
-  const confirmText = options.confirmText || 'تسجيل الدخول / إنشاء حساب';
-  const cancelText = options.cancelText || 'المتابعة كضيف';
+    (isAr
+      ? 'سجّل الدخول بحساب Google لمزامنة أغانيك المعجب بها على YouTube وقوائمك وتفعيل التوصيات المخصصة.'
+      : 'Sign in with Google to sync your YouTube Liked Music, playlists, and personalized recommendations.');
+  const confirmText =
+    options.confirmText ||
+    (isAr ? 'المتابعة باستخدام Google' : 'Continue with Google');
+  const cancelText =
+    options.cancelText ||
+    (isAr ? 'المتابعة كضيف' : 'Continue as Guest');
 
   return (
     <Modal
@@ -101,18 +112,18 @@ export const AuthPromptModal = forwardRef<AuthPromptRef>((_, ref) => {
               {/* Top Glow Ornament */}
               <View style={styles.iconCircleOuter}>
                 <LinearGradient
-                  colors={['#007AFF', '#0052CC']}
+                  colors={['#38BDF8', '#0284C7']}
                   start={{ x: 0, y: 0 }}
                   end={{ x: 1, y: 1 }}
                   style={styles.iconCircle}
                 >
-                  <Ionicons name="musical-notes" size={26} color="#FFFFFF" />
+                  <Ionicons name="logo-google" size={26} color="#FFFFFF" />
                 </LinearGradient>
               </View>
 
               {/* Text Info */}
-              <Text style={styles.titleText}>{title}</Text>
-              <Text style={styles.subtitleText}>{subtitle}</Text>
+              <Text style={[styles.titleText, { color: isDark ? '#FFFFFF' : '#0F172A' }]}>{title}</Text>
+              <Text style={[styles.subtitleText, { color: isDark ? 'rgba(255, 255, 255, 0.72)' : 'rgba(15, 23, 42, 0.68)' }]}>{subtitle}</Text>
 
               {/* Action Buttons */}
               <View style={styles.actionsContainer}>
@@ -122,22 +133,25 @@ export const AuthPromptModal = forwardRef<AuthPromptRef>((_, ref) => {
                   activeOpacity={0.88}
                 >
                   <LinearGradient
-                    colors={['#007AFF', '#0052CC']}
+                    colors={['#38BDF8', '#0284C7']}
                     start={{ x: 0, y: 0 }}
                     end={{ x: 1, y: 1 }}
                     style={styles.primaryBtnGradient}
                   >
-                    <Ionicons name="log-in-outline" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
+                    <Ionicons name="logo-google" size={18} color="#FFFFFF" style={{ marginRight: 6 }} />
                     <Text style={styles.primaryBtnText}>{confirmText}</Text>
                   </LinearGradient>
                 </TouchableOpacity>
 
                 <TouchableOpacity
-                  style={styles.cancelBtn}
+                  style={[
+                    styles.cancelBtn,
+                    { backgroundColor: isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(15, 23, 42, 0.06)' },
+                  ]}
                   onPress={handleClose}
                   activeOpacity={0.7}
                 >
-                  <Text style={styles.cancelBtnText}>{cancelText}</Text>
+                  <Text style={[styles.cancelBtnText, { color: isDark ? 'rgba(255, 255, 255, 0.8)' : 'rgba(15, 23, 42, 0.7)' }]}>{cancelText}</Text>
                 </TouchableOpacity>
               </View>
             </View>

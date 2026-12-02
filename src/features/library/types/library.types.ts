@@ -1,4 +1,5 @@
 import type { Track } from '../../../store/useAudioStore';
+import type { HomeMixCollection, MixCoverSpec } from '../../../services/recommendation/types';
 
 export type LibrarySectionRoute =
   | 'playlists'
@@ -14,6 +15,8 @@ export interface LibraryPlaylistItem {
   name: string;
   artist?: string;
   cover?: string;
+  coverSpec?: MixCoverSpec;
+  mixKind?: HomeMixCollection['kind'];
   tracks: Track[];
   isCustomFirebase?: boolean;
 }

@@ -115,9 +115,12 @@ export const LibraryTrackRow: React.FC<LibraryTrackRowProps> = React.memo(
               <CachedArtwork
                 source={artSource}
                 uri={artworkUri}
+                title={title}
+                artist={subtitle}
+                videoId={videoId}
                 recyclingKey={videoId ? `lib-row-${videoId}` : undefined}
                 style={styles.thumb}
-                borderRadius={8}
+                borderRadius={6}
                 isDark={isDark}
                 fallbackIcon="musical-note"
                 fallbackIconSize={18}

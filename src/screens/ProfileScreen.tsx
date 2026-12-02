@@ -23,7 +23,22 @@ import {
   getFirebaseUserProfile,
   upsertFirebaseUserProfile,
   getFirebaseLikedSongs,
+  createFirebasePlaylist,
+  addTrackToFirebasePlaylist,
 } from '../services/firebaseMusicDb';
+import {
+  extractYouTubePlaylistId,
+  fetchPlaylistOrAlbumDetails,
+  searchYouTubeMusicArtistCandidates,
+  searchYouTubeMusic,
+  ArtistMatch,
+} from '../services/youtubeMusicService';
+import { musicDnaService } from '../services/musicDnaService';
+import {
+  recordUserSignal,
+  resetInfiniteRadioSession,
+} from '../services/infiniteRecommendationEngine';
+import { ToastManager } from '../components/InAppToast';
 import { useAuth } from '../providers/AuthProvider';
 import { useTheme } from '../theme/ThemeContext';
 import { useLanguageStore } from '../store/useLanguageStore';
@@ -63,13 +78,26 @@ const hashSeed = (seed: string): number => {
   return hash;
 };
 
+const STARTER_TASTE_ARTISTS = [
+  'Cheb Khaled',
+  'Soolking',
+  'Didine Canon 16',
+  'The Weeknd',
+  'Billie Eilish',
+  'Fairuz',
+  'Travis Scott',
+  'Daft Punk',
+];
+
 export const ProfileScreen = () => {
-  const { user, updateUser } = useAuth();
+  const { user, updateUser, youtubeProfile, youtubeSyncing, syncYouTubeNow } = useAuth();
   const navigation = useNavigation<any>();
   const insets = useSafeAreaInsets();
   const miniPlayerBottomGap = useMiniPlayerBottomGap();
   const { onScroll: onDockScroll } = useDockScrollTracker();
   const likedTrackIds = useAudioStore((s) => s.likedTrackIds);
+  const followedArtistIds = useAudioStore((s) => s.followedArtistIds);
+  const followedArtists = useAudioStore((s) => s.followedArtists);
   const { isDark, toggleTheme } = useTheme();
   const language = useLanguageStore((s) => s.language);
   const isAr = language === 'ar';
@@ -82,15 +110,38 @@ export const ProfileScreen = () => {
       title: 'حسابي',
       guestProfile: 'حساب ضيف',
       guestMode: 'وضع الضيف',
-      signIn: 'تسجيل الدخول',
-      signUp: 'إنشاء حساب جديد',
+      signIn: 'المتابعة باستخدام Google',
+      guestSubHint: 'سجّل الدخول بحساب Google لحفظ مكتبتك وذوقك الموسيقي عبر أجهزتك.',
       editNameBtn: 'تعديل الاسم المعروض',
       listeningTime: 'وقت الاستماع',
       likes: 'الإعجابات',
       songUnit: 'أغنية',
       accountStatus: 'حالة الحساب',
       guestStatus: 'حساب ضيف',
-      signedInStatus: 'مسجل',
+      signedInStatus: 'متصل عبر Google',
+      tasteCardTitle: 'ذوقك الموسيقي ومزامنة YouTube',
+      tasteCardSub: youtubeProfile?.channelTitle
+        ? `مرتبط بـ ${youtubeProfile.channelTitle}`
+        : 'اربط حساب YouTube أو استورد قوائمك لتغذية خوارزمية التوصيات',
+      ytScopeMissing: 'اربط حساب YouTube Music لاستيراد إعجاباتك وقوائمك تلقائياً',
+      ytSyncNow:
+        youtubeProfile?.syncStatus === 'synced'
+          ? 'تحديث مزامنة YouTube الآن'
+          : 'ربط حساب YouTube Music',
+      ytSyncing: 'جاري مزامنة YouTube...',
+      importYtBtn: 'استيراد قائمة من رابط YouTube',
+      pickArtistsBtn: 'اختيار فنانين مفضلين',
+      importSheetTitle: 'استيراد قائمة YouTube',
+      importHint: 'الصق رابط أي قائمة عامة من YouTube أو YouTube Music لإضافتها إلى مكتبتك وتدريب خوارزمية التوصيات.',
+      importPlaceholder: 'https://music.youtube.com/playlist?list=...',
+      importAction: 'استيراد القائمة الآن',
+      importing: 'جاري الاستيراد...',
+      invalidUrl: 'يرجى لصق رابط قائمة YouTube أو YouTube Music صحيح.',
+      emptyPlaylist: 'لم يتم العثور على أغاني في هذه القائمة أو أنها خاصة.',
+      artistSheetTitle: 'اختر فنانينك المفضلين',
+      artistSearchPlaceholder: 'ابحث عن أي فنان...',
+      starterLabel: 'فنانون مقترحون',
+      searchResultsLabel: 'نتائج البحث',
       editSheetTitle: 'تعديل الملف الشخصي',
       fullNameLabel: 'الاسم الكامل',
       fullNamePlaceholder: 'الاسم المعروض',
@@ -106,15 +157,38 @@ export const ProfileScreen = () => {
       title: 'Profile',
       guestProfile: 'Guest Profile',
       guestMode: 'Guest Mode',
-      signIn: 'Sign In',
-      signUp: 'Create Account',
+      signIn: 'Continue with Google',
+      guestSubHint: 'Sign in with Google to save your library and music taste across devices.',
       editNameBtn: 'Edit Display Name',
       listeningTime: 'Listening Time',
       likes: 'Likes',
       songUnit: 'songs',
       accountStatus: 'Account Status',
       guestStatus: 'Guest Profile',
-      signedInStatus: 'Signed In',
+      signedInStatus: 'Google Connected',
+      tasteCardTitle: 'Taste & YouTube Sync',
+      tasteCardSub: youtubeProfile?.channelTitle
+        ? `Connected as ${youtubeProfile.channelTitle}`
+        : 'Link YouTube Music, import playlists, or pick favorite artists',
+      ytScopeMissing: 'Link YouTube Music to automatically sync likes & playlists',
+      ytSyncNow:
+        youtubeProfile?.syncStatus === 'synced'
+          ? 'Refresh YouTube Sync Now'
+          : 'Connect YouTube Music',
+      ytSyncing: 'Syncing YouTube...',
+      importYtBtn: 'Import YouTube Playlist Link',
+      pickArtistsBtn: 'Pick Favorite Artists',
+      importSheetTitle: 'Import YouTube Playlist',
+      importHint: 'Paste any public YouTube or YouTube Music playlist URL to add its tracks to your Library and personalize recommendations.',
+      importPlaceholder: 'https://music.youtube.com/playlist?list=...',
+      importAction: 'Import Playlist',
+      importing: 'Importing...',
+      invalidUrl: 'Please paste a valid YouTube or YouTube Music playlist link.',
+      emptyPlaylist: 'No tracks found in this playlist, or it may be set to Private.',
+      artistSheetTitle: 'Pick Favorite Artists',
+      artistSearchPlaceholder: 'Search any artist...',
+      starterLabel: 'Suggested Artists',
+      searchResultsLabel: 'Search Results',
       editSheetTitle: 'Edit Profile',
       fullNameLabel: 'Full Name',
       fullNamePlaceholder: 'Display Name',
@@ -139,7 +213,20 @@ export const ProfileScreen = () => {
   const [editFullName, setEditFullName] = useState('');
   const [saving, setSaving] = useState(false);
 
+  // YouTube Playlist Link Importer & Favorite Artists Tuner States
+  const [showYtImport, setShowYtImport] = useState(false);
+  const [ytUrlInput, setYtUrlInput] = useState('');
+  const [importingYt, setImportingYt] = useState(false);
+
+  const [showArtistPicker, setShowArtistPicker] = useState(false);
+  const [artistQuery, setArtistQuery] = useState('');
+  const [artistResults, setArtistResults] = useState<ArtistMatch[]>([]);
+  const [searchingArtists, setSearchingArtists] = useState(false);
+  const [calibratingArtist, setCalibratingArtist] = useState<string | null>(null);
+
   const editSheetRef = useRef<DynamicBottomSheetRef>(null);
+  const ytImportSheetRef = useRef<DynamicBottomSheetRef>(null);
+  const artistPickerSheetRef = useRef<DynamicBottomSheetRef>(null);
 
   const palette = isDark
     ? {
@@ -257,6 +344,131 @@ export const ProfileScreen = () => {
       Alert.alert(t.saveErrorTitle, t.saveErrorBody);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleImportYouTubePlaylist = async () => {
+    const playlistId = extractYouTubePlaylistId(ytUrlInput);
+    if (!playlistId) {
+      Alert.alert(t.missingNameTitle, t.invalidUrl);
+      return;
+    }
+
+    setImportingYt(true);
+    try {
+      const details = await fetchPlaylistOrAlbumDetails(
+        playlistId,
+        'YouTube Playlist',
+        'YouTube',
+        '',
+        'playlist'
+      );
+
+      if (!details?.tracks || details.tracks.length === 0) {
+        Alert.alert(t.missingNameTitle, t.emptyPlaylist);
+        return;
+      }
+
+      if (user?.id) {
+        const created = await createFirebasePlaylist(
+          user.id,
+          details.title || 'YouTube Playlist',
+          details.cover || details.tracks[0]?.thumbnail || ''
+        );
+        if (created) {
+          for (const trk of details.tracks.slice(0, 35)) {
+            await addTrackToFirebasePlaylist(user.id, created.id, trk).catch(() => {});
+          }
+        }
+      } else {
+        const audioState = useAudioStore.getState();
+        const collectionId = `yt-import-${playlistId}`;
+        const alreadySaved = audioState.savedCollections.some((c) => c.id === collectionId);
+        if (!alreadySaved) {
+          await audioState.toggleSaveCollection({
+            id: collectionId,
+            title: details.title || 'YouTube Playlist',
+            artist: details.artist || (isAr ? 'مستورد من YouTube' : 'Imported from YouTube'),
+            cover: details.cover || details.tracks[0]?.thumbnail || '',
+            type: 'playlist',
+            tracks: details.tracks.slice(0, 120),
+          });
+        }
+      }
+
+      await musicDnaService.seedTasteTracks(details.tracks);
+      for (const sample of details.tracks.slice(0, 4)) {
+        recordUserSignal(sample, 'like').catch(() => {});
+      }
+      resetInfiniteRadioSession();
+
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      ToastManager.show({
+        title: isAr ? 'تم الاستيراد بنجاح' : 'Playlist Imported',
+        subtitle: isAr
+          ? `تمت إضافة ${details.tracks.length} أغنية وتحديث توصياتك`
+          : `Added ${details.tracks.length} tracks & updated your mix`,
+        icon: 'checkmark-circle',
+        duration: 3000,
+      });
+      setYtUrlInput('');
+      setShowYtImport(false);
+    } catch {
+      Alert.alert(t.missingNameTitle, t.emptyPlaylist);
+    } finally {
+      setImportingYt(false);
+    }
+  };
+
+  const handleSearchArtistsForTaste = async (text: string) => {
+    setArtistQuery(text);
+    const q = text.trim();
+    if (q.length < 2) {
+      setArtistResults([]);
+      return;
+    }
+    setSearchingArtists(true);
+    try {
+      const matches = await searchYouTubeMusicArtistCandidates(q, 8);
+      setArtistResults(matches);
+    } catch {
+      setArtistResults([]);
+    } finally {
+      setSearchingArtists(false);
+    }
+  };
+
+  const handleToggleTasteArtist = async (
+    artistName: string,
+    channelId?: string,
+    avatar?: string
+  ) => {
+    const cleanName = artistName.trim();
+    if (!cleanName) return;
+    const id = channelId || `art-${cleanName.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+    const already =
+      followedArtistIds.includes(id) ||
+      followedArtists.some((a) => a.name.toLowerCase() === cleanName.toLowerCase());
+
+    await useAudioStore.getState().toggleFollowArtist({
+      id,
+      name: cleanName,
+      avatar: avatar || '',
+    });
+
+    if (!already) {
+      setCalibratingArtist(cleanName);
+      try {
+        const tracks = await searchYouTubeMusic(`${cleanName} official music`).catch(() => []);
+        if (tracks.length > 0) {
+          await musicDnaService.seedTasteTracks(tracks.slice(0, 10));
+          await recordUserSignal(tracks[0], 'like').catch(() => {});
+        }
+        resetInfiniteRadioSession();
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      } finally {
+        setCalibratingArtist(null);
+      }
     }
   };
 
@@ -406,9 +618,8 @@ export const ProfileScreen = () => {
               </View>
             </View>
 
-            <View style={[styles.guestActionsRow, { flexDirection: rowDirection }]}>
+            <View style={styles.guestActionsCol}>
               <TouchableOpacity
-                style={styles.actionHalf}
                 onPress={() => navigation.navigate('Auth', { screen: 'Login' })}
                 activeOpacity={0.85}
               >
@@ -416,51 +627,24 @@ export const ProfileScreen = () => {
                   glassStyle="regular"
                   isDark={isDark}
                   isInteractive
-                  tintColor="rgba(0, 122, 255, 0.45)"
+                  tintColor="rgba(56, 189, 248, 0.45)"
                   borderRadius={20}
                   style={styles.primaryPillGlass}
                 >
                   <LinearGradient
-                    colors={[
-                      'rgba(255, 255, 255, 0.26)',
-                      'rgba(56, 189, 248, 0.24)',
-                      'rgba(0, 122, 255, 0.45)',
-                    ]}
+                    colors={['#38BDF8', '#0284C7']}
                     start={{ x: 0.1, y: 0 }}
                     end={{ x: 0.9, y: 1 }}
                     style={[styles.pillGradient, { flexDirection: rowDirection }]}
                   >
-                    <Ionicons name="log-in-outline" size={17} color="#FFFFFF" />
+                    <Ionicons name="logo-google" size={17} color="#FFFFFF" />
                     <Text style={[styles.primaryPillTxt, { writingDirection }]}>{t.signIn}</Text>
                   </LinearGradient>
                 </LiquidGlassSurface>
               </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.actionHalf}
-                onPress={() => navigation.navigate('Auth', { screen: 'SignUp' })}
-                activeOpacity={0.82}
-              >
-                <LiquidGlassSurface
-                  glassStyle="regular"
-                  isDark={isDark}
-                  isInteractive
-                  borderRadius={20}
-                  style={[
-                    styles.secondaryPillGlass,
-                    {
-                      backgroundColor: palette.inputBg,
-                      borderColor: palette.pillBorder,
-                      flexDirection: rowDirection,
-                    },
-                  ]}
-                >
-                  <Ionicons name="person-add-outline" size={16} color={palette.textPrimary} />
-                  <Text style={[styles.secondaryPillTxt, { color: palette.textPrimary, writingDirection }]}>
-                    {t.signUp}
-                  </Text>
-                </LiquidGlassSurface>
-              </TouchableOpacity>
+              <Text style={[styles.guestSubHintTxt, { color: palette.textSecondary, textAlign, writingDirection }]}>
+                {t.guestSubHint}
+              </Text>
             </View>
           </LiquidGlassSurface>
         ) : (
@@ -479,7 +663,11 @@ export const ProfileScreen = () => {
             ]}
           >
             <View style={[styles.identityRow, { flexDirection: rowDirection }]}>
-              <TouchableOpacity activeOpacity={0.8} onPress={handleRandomizeAvatar}>
+              <TouchableOpacity
+                activeOpacity={displayUser?.avatar_url ? 0.95 : 0.8}
+                disabled={Boolean(displayUser?.avatar_url)}
+                onPress={handleRandomizeAvatar}
+              >
                 {displayUser?.avatar_url ? (
                   <Image
                     source={{ uri: displayUser.avatar_url }}
@@ -488,18 +676,20 @@ export const ProfileScreen = () => {
                     cachePolicy="memory-disk"
                   />
                 ) : (
-                  <LinearGradient
-                    colors={avatarPreset.colors}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 1 }}
-                    style={styles.appleAvatarOrbLarge}
-                  >
-                    <Text style={styles.appleAvatarEmojiLarge}>{avatarPreset.emoji}</Text>
-                  </LinearGradient>
+                  <>
+                    <LinearGradient
+                      colors={avatarPreset.colors}
+                      start={{ x: 0, y: 0 }}
+                      end={{ x: 1, y: 1 }}
+                      style={styles.appleAvatarOrbLarge}
+                    >
+                      <Text style={styles.appleAvatarEmojiLarge}>{avatarPreset.emoji}</Text>
+                    </LinearGradient>
+                    <View style={styles.shufflePill}>
+                      <Ionicons name="sparkles" size={11} color="#FFFFFF" />
+                    </View>
+                  </>
                 )}
-                <View style={styles.shufflePill}>
-                  <Ionicons name="sparkles" size={11} color="#FFFFFF" />
-                </View>
               </TouchableOpacity>
 
               <View style={[styles.identityDetails, { alignItems: isAr ? 'flex-end' : 'flex-start' }]}>
@@ -507,7 +697,7 @@ export const ProfileScreen = () => {
                   {displayUser?.full_name || 'A7 Music'}
                 </Text>
                 <Text style={[styles.profileHandle, { color: palette.textSecondary }]} numberOfLines={1}>
-                  @{displayUser?.username || 'user'}
+                  {displayUser?.email || `@${displayUser?.username || 'user'}`}
                 </Text>
               </View>
             </View>
@@ -633,6 +823,157 @@ export const ProfileScreen = () => {
             color={user ? palette.accentGreen : palette.textMuted}
           />
         </LiquidGlassSurface>
+
+        {/* Card 4: YouTube Link Importer & Artist Taste Calibration (Zero OAuth Verification Friction) */}
+        <LiquidGlassSurface
+          glassStyle="regular"
+          isDark={isDark}
+          isInteractive={false}
+          borderRadius={22}
+          style={[
+            styles.ytCard,
+            {
+              backgroundColor: palette.cardBg,
+              borderColor: palette.cardBorder,
+              borderTopColor: palette.cardTopBorder,
+            },
+          ]}
+        >
+          <View style={[styles.ytHeaderRow, { flexDirection: rowDirection }]}>
+            <View style={[styles.wideCardRight, { flexDirection: rowDirection, flex: 1 }]}>
+              <View style={[styles.infoIconWrap, { backgroundColor: 'rgba(56, 189, 248, 0.16)' }]}>
+                <Ionicons name="sparkles" size={20} color="#38BDF8" />
+              </View>
+              <View style={{ flex: 1, alignItems: isAr ? 'flex-end' : 'flex-start' }}>
+                <Text style={[styles.infoLabel, { color: palette.textSecondary, writingDirection }]}>
+                  {t.tasteCardTitle}
+                </Text>
+                <Text
+                  style={[styles.wideInfoValue, { color: palette.textPrimary, textAlign, writingDirection }]}
+                  numberOfLines={2}
+                >
+                  {user && (!youtubeProfile || youtubeProfile.syncStatus !== 'synced')
+                    ? t.ytScopeMissing
+                    : t.tasteCardSub}
+                </Text>
+              </View>
+            </View>
+          </View>
+
+          {user && youtubeProfile && youtubeProfile.syncStatus === 'synced' ? (
+            <View style={[styles.ytStatsRow, { flexDirection: rowDirection }]}>
+              <View style={[styles.ytStatChip, { backgroundColor: palette.inputBg, borderColor: palette.pillBorder }]}>
+                <Text style={[styles.ytStatChipTxt, { color: palette.textPrimary, writingDirection }]}>
+                  {youtubeProfile.likedMusicTracks.length} {isAr ? 'موسيقى معجب بها' : 'Liked'}
+                </Text>
+              </View>
+              <View style={[styles.ytStatChip, { backgroundColor: palette.inputBg, borderColor: palette.pillBorder }]}>
+                <Text style={[styles.ytStatChipTxt, { color: palette.textPrimary, writingDirection }]}>
+                  {youtubeProfile.subscribedArtists.length} {isAr ? 'فنانون' : 'Artists'}
+                </Text>
+              </View>
+              <View style={[styles.ytStatChip, { backgroundColor: palette.inputBg, borderColor: palette.pillBorder }]}>
+                <Text style={[styles.ytStatChipTxt, { color: palette.textPrimary, writingDirection }]}>
+                  {youtubeProfile.playlists.length} {isAr ? 'قوائم' : 'Playlists'}
+                </Text>
+              </View>
+            </View>
+          ) : null}
+
+          {user ? (
+            <TouchableOpacity
+              onPress={async () => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                await syncYouTubeNow({ promptReauthIfMissingScope: true });
+              }}
+              disabled={youtubeSyncing}
+              activeOpacity={0.82}
+              style={{ marginTop: 14 }}
+            >
+              <LiquidGlassSurface
+                glassStyle="regular"
+                isDark={isDark}
+                isInteractive
+                borderRadius={16}
+                style={[
+                  styles.editProfilePill,
+                  {
+                    backgroundColor: 'rgba(56, 189, 248, 0.16)',
+                    borderColor: 'rgba(56, 189, 248, 0.36)',
+                    flexDirection: rowDirection,
+                  },
+                ]}
+              >
+                {youtubeSyncing ? (
+                  <ActivityIndicator size="small" color="#38BDF8" />
+                ) : (
+                  <Ionicons name="logo-youtube" size={17} color="#38BDF8" />
+                )}
+                <Text style={[styles.editProfileTxt, { color: '#38BDF8', writingDirection }]}>
+                  {youtubeSyncing ? t.ytSyncing : t.ytSyncNow}
+                </Text>
+              </LiquidGlassSurface>
+            </TouchableOpacity>
+          ) : null}
+
+          <TouchableOpacity
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              setShowYtImport(true);
+            }}
+            activeOpacity={0.82}
+            style={{ marginTop: user ? 10 : 14 }}
+          >
+            <LiquidGlassSurface
+              glassStyle="regular"
+              isDark={isDark}
+              isInteractive
+              borderRadius={16}
+              style={[
+                styles.editProfilePill,
+                {
+                  backgroundColor: 'rgba(56, 189, 248, 0.14)',
+                  borderColor: 'rgba(56, 189, 248, 0.32)',
+                  flexDirection: rowDirection,
+                },
+              ]}
+            >
+              <Ionicons name="link-outline" size={17} color="#38BDF8" />
+              <Text style={[styles.editProfileTxt, { color: '#38BDF8', writingDirection }]}>
+                {t.importYtBtn}
+              </Text>
+            </LiquidGlassSurface>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              setShowArtistPicker(true);
+            }}
+            activeOpacity={0.82}
+            style={{ marginTop: 10 }}
+          >
+            <LiquidGlassSurface
+              glassStyle="regular"
+              isDark={isDark}
+              isInteractive
+              borderRadius={16}
+              style={[
+                styles.editProfilePill,
+                {
+                  backgroundColor: palette.inputBg,
+                  borderColor: palette.pillBorder,
+                  flexDirection: rowDirection,
+                },
+              ]}
+            >
+              <Ionicons name="mic-outline" size={16} color={palette.textPrimary} />
+              <Text style={[styles.editProfileTxt, { color: palette.textPrimary, writingDirection }]}>
+                {t.pickArtistsBtn}
+              </Text>
+            </LiquidGlassSurface>
+          </TouchableOpacity>
+        </LiquidGlassSurface>
       </ScrollView>
 
       {/* ── Edit Profile Bottom Sheet (Full Name Only, Username Fixed) ── */}
@@ -717,6 +1058,201 @@ export const ProfileScreen = () => {
               </LinearGradient>
             </LiquidGlassSurface>
           </TouchableOpacity>
+        </View>
+      </DynamicBottomSheet>
+
+      {/* ── Bottom Sheet: Public YouTube Playlist Importer ── */}
+      <DynamicBottomSheet
+        ref={ytImportSheetRef}
+        isVisible={showYtImport}
+        onClose={() => setShowYtImport(false)}
+        title={t.importSheetTitle}
+        initialSnap={0.55}
+      >
+        <View style={[styles.editSheetContent, { paddingBottom: insets.bottom + 20 }]}>
+          <Text style={[styles.importHintTxt, { color: palette.textSecondary, textAlign, writingDirection }]}>
+            {t.importHint}
+          </Text>
+          <View style={styles.inputGroup}>
+            <TextInput
+              style={[
+                styles.textInput,
+                {
+                  color: palette.textPrimary,
+                  backgroundColor: palette.inputBg,
+                  borderColor: palette.inputBorder,
+                  textAlign: 'left',
+                  writingDirection: 'ltr',
+                },
+              ]}
+              value={ytUrlInput}
+              onChangeText={setYtUrlInput}
+              placeholder={t.importPlaceholder}
+              placeholderTextColor={palette.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+            />
+          </View>
+
+          <TouchableOpacity
+            style={[styles.saveBtnOuter, importingYt && { opacity: 0.65 }]}
+            onPress={handleImportYouTubePlaylist}
+            disabled={importingYt}
+            activeOpacity={0.86}
+          >
+            <LiquidGlassSurface
+              glassStyle="regular"
+              isDark={isDark}
+              isInteractive
+              tintColor="rgba(56, 189, 248, 0.45)"
+              borderRadius={24}
+              style={styles.saveBtnGlass}
+            >
+              <LinearGradient
+                colors={['#38BDF8', '#0284C7']}
+                start={{ x: 0.1, y: 0 }}
+                end={{ x: 0.9, y: 1 }}
+                style={styles.saveBtnGradient}
+              >
+                <Text style={[styles.saveBtnTxt, { writingDirection }]}>
+                  {importingYt ? t.importing : t.importAction}
+                </Text>
+              </LinearGradient>
+            </LiquidGlassSurface>
+          </TouchableOpacity>
+        </View>
+      </DynamicBottomSheet>
+
+      {/* ── Bottom Sheet: Pick Favorite Artists (Zero-Verification Taste Calibration) ── */}
+      <DynamicBottomSheet
+        ref={artistPickerSheetRef}
+        isVisible={showArtistPicker}
+        onClose={() => setShowArtistPicker(false)}
+        title={t.artistSheetTitle}
+        initialSnap={0.75}
+      >
+        <View style={[styles.editSheetContent, { paddingBottom: insets.bottom + 24 }]}>
+          <View style={styles.inputGroup}>
+            <TextInput
+              style={[
+                styles.textInput,
+                {
+                  color: palette.textPrimary,
+                  backgroundColor: palette.inputBg,
+                  borderColor: palette.inputBorder,
+                  textAlign,
+                  writingDirection,
+                },
+              ]}
+              value={artistQuery}
+              onChangeText={handleSearchArtistsForTaste}
+              placeholder={t.artistSearchPlaceholder}
+              placeholderTextColor={palette.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+          </View>
+
+          {searchingArtists ? (
+            <ActivityIndicator size="small" color="#38BDF8" style={{ marginVertical: 12 }} />
+          ) : null}
+
+          {artistQuery.trim().length >= 2 && artistResults.length > 0 ? (
+            <View style={{ gap: 8 }}>
+              <Text style={[styles.inputLabel, { color: palette.textSecondary, textAlign, writingDirection }]}>
+                {t.searchResultsLabel}
+              </Text>
+              {artistResults.map((art) => {
+                const isFollowed =
+                  (art.channelId ? followedArtistIds.includes(art.channelId) : false) ||
+                  followedArtists.some((f) => f.name.toLowerCase() === art.name.toLowerCase());
+                return (
+                  <TouchableOpacity
+                    key={art.channelId || art.name}
+                    activeOpacity={0.8}
+                    onPress={() => handleToggleTasteArtist(art.name, art.channelId, art.avatar)}
+                    style={[
+                      styles.artistPickRow,
+                      {
+                        backgroundColor: isFollowed ? 'rgba(56, 189, 248, 0.14)' : palette.inputBg,
+                        borderColor: isFollowed ? 'rgba(56, 189, 248, 0.4)' : palette.pillBorder,
+                        flexDirection: rowDirection,
+                      },
+                    ]}
+                  >
+                    <Image
+                      source={{ uri: art.avatar }}
+                      style={styles.artistPickAvatar}
+                      contentFit="cover"
+                    />
+                    <Text
+                      style={[styles.artistPickName, { color: palette.textPrimary, textAlign, writingDirection }]}
+                      numberOfLines={1}
+                    >
+                      {art.name}
+                    </Text>
+                    {calibratingArtist === art.name ? (
+                      <ActivityIndicator size="small" color="#38BDF8" />
+                    ) : (
+                      <Ionicons
+                        name={isFollowed ? 'checkmark-circle' : 'add-circle-outline'}
+                        size={22}
+                        color={isFollowed ? '#38BDF8' : palette.textMuted}
+                      />
+                    )}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          ) : (
+            <View>
+              <Text style={[styles.inputLabel, { color: palette.textSecondary, textAlign, writingDirection }]}>
+                {t.starterLabel}
+              </Text>
+              <View style={[styles.ytStatsRow, { flexDirection: rowDirection }]}>
+                {STARTER_TASTE_ARTISTS.map((name) => {
+                  const chipId = `art-${name.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+                  const isFollowed =
+                    followedArtistIds.includes(chipId) ||
+                    followedArtists.some((f) => f.name.toLowerCase() === name.toLowerCase());
+                  return (
+                    <TouchableOpacity
+                      key={name}
+                      activeOpacity={0.8}
+                      onPress={() => handleToggleTasteArtist(name)}
+                      style={[
+                        styles.starterChip,
+                        {
+                          backgroundColor: isFollowed ? 'rgba(56, 189, 248, 0.2)' : palette.inputBg,
+                          borderColor: isFollowed ? '#38BDF8' : palette.pillBorder,
+                          flexDirection: rowDirection,
+                        },
+                      ]}
+                    >
+                      {calibratingArtist === name ? (
+                        <ActivityIndicator size="small" color="#38BDF8" />
+                      ) : (
+                        <Ionicons
+                          name={isFollowed ? 'checkmark-circle' : 'add-outline'}
+                          size={15}
+                          color={isFollowed ? '#38BDF8' : palette.textSecondary}
+                        />
+                      )}
+                      <Text
+                        style={[
+                          styles.starterChipTxt,
+                          { color: isFollowed ? '#38BDF8' : palette.textPrimary },
+                        ]}
+                      >
+                        {name}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
         </View>
       </DynamicBottomSheet>
 
@@ -875,6 +1411,40 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     writingDirection: 'rtl',
+  },
+  guestActionsCol: {
+    gap: 10,
+  },
+  guestSubHintTxt: {
+    fontSize: 12,
+    lineHeight: 17,
+    fontWeight: '500',
+  },
+  ytCard: {
+    marginTop: 12,
+    borderRadius: 22,
+    borderWidth: 1,
+    padding: 16,
+    overflow: 'hidden',
+  },
+  ytHeaderRow: {
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  ytStatsRow: {
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 12,
+  },
+  ytStatChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  ytStatChipTxt: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   guestActionsRow: {
     flexDirection: 'row-reverse',
@@ -1041,6 +1611,42 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
     writingDirection: 'rtl',
+  },
+  importHintTxt: {
+    fontSize: 13.5,
+    lineHeight: 20,
+    fontWeight: '500',
+    marginBottom: 14,
+  },
+  artistPickRow: {
+    alignItems: 'center',
+    gap: 12,
+    borderWidth: 1,
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  artistPickAvatar: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+  },
+  artistPickName: {
+    flex: 1,
+    fontSize: 14.5,
+    fontWeight: '700',
+  },
+  starterChip: {
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  starterChipTxt: {
+    fontSize: 13.5,
+    fontWeight: '700',
   },
   loaderOverlay: {
     ...StyleSheet.absoluteFill,

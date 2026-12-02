@@ -2,6 +2,7 @@
   "expo": {
     "name": "A7 MUSIC",
     "slug": "myapp",
+    "scheme": "a7music",
     "version": "1.6.5",
     "runtimeVersion": "1.6.5",
     "orientation": "default",
@@ -25,6 +26,15 @@
         "ITSAppUsesNonExemptEncryption": false,
         "UIBackgroundModes": [
           "audio"
+        ],
+        "CFBundleURLTypes": [
+          {
+            "CFBundleURLSchemes": [
+              "com.googleusercontent.apps.311336299532-42qcpnj6esn14i3a88fi6nrb0cbiueen",
+              "com.a77jmilo.myapp",
+              "a7music"
+            ]
+          }
         ]
       }
     },
@@ -82,7 +92,8 @@
       "expo-image",
       "expo-sharing",
       "expo-status-bar",
-      "expo-updates"
+      "expo-updates",
+      "expo-web-browser"
     ],
     "extra": {
       "eas": {

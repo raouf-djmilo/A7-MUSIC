@@ -10,12 +10,25 @@ import {
   toggleFirebaseFavoriteArtist,
 } from '../services/firebaseMusicDb';
 import { CURATED_TRACKS } from '../data/curatedMusic';
+import { getCachedYouTubeTasteProfileSync } from '../services/youtubeAccountSyncService';
 import {
   trackListeningSecond,
-  flushListeningSecondsToSupabase,
+  flushListeningSecondsToFirebase,
   startListeningHeartbeat,
   stopListeningHeartbeat
 } from '../services/listeningTimeService';
+
+const getScopedLikedIdsKey = (userId: string | null) =>
+  userId ? `@a7_liked_ids_v2_${userId}` : '@guest_liked_tracks';
+
+const getScopedLikedTracksKey = (userId: string | null) =>
+  userId ? `@a7_liked_tracks_v2_${userId}` : '@guest_liked_track_objects_v1';
+
+const getScopedFollowedArtistsKey = (userId: string | null) =>
+  userId ? `@a7_followed_artists_v2_${userId}` : '@nouble_followed_artists';
+
+const getScopedFollowedArtistIdsKey = (userId: string | null) =>
+  userId ? `@a7_followed_artist_ids_v2_${userId}` : '@nouble_followed_artist_ids';
 import {
   beginTrackPlayerTransition,
   cleanArtistForLockScreen,
@@ -30,6 +43,7 @@ import {
 import { getUniversalStudioArtwork, fetchStudioAlbumArtAsync, resolveLockScreenSquareArtworkAsync } from '../utils/artworkHelper';
 import { ToastManager } from '../components/InAppToast';
 import { musicDnaService } from '../services/musicDnaService';
+import type { HomeMixCollection, MixCoverSpec } from '../services/recommendation/types';
 import {
   downloadService,
   resolveDownloadedMediaMode,
@@ -83,6 +97,8 @@ export interface SavedCollection {
   title: string;
   artist: string;
   cover: string;
+  coverSpec?: MixCoverSpec;
+  mixKind?: HomeMixCollection['kind'];
   year?: string;
   type: 'album' | 'single' | 'ep' | 'playlist' | 'mix';
   tracks: Track[];
@@ -157,8 +173,9 @@ export interface AudioState {
   resumeTrack: () => Promise<void>;
 
   setPlayerModalVisible: (visible: boolean) => void;
-  setActiveUserId: (userId: string | null) => void;
+  setActiveUserId: (userId: string | null) => Promise<void>;
   fetchInitialLikes: (userId: string) => Promise<void>;
+  ingestExternalLikedTracks: (tracks: Track[], expectedUserId?: string) => Promise<void>;
   loadHistory: () => Promise<void>;
   clearHistory: () => void;
   getUserTopVibe: () => { vibeName: string; query: string };
@@ -446,8 +463,8 @@ export const useAudioStore = create<AudioState>((set, get) => ({
     set({ followedArtistIds: newIds, followedArtists: newArtists });
 
     try {
-      await AsyncStorage.setItem('@nouble_followed_artists', JSON.stringify(newArtists));
-      await AsyncStorage.setItem('@nouble_followed_artist_ids', JSON.stringify(newIds));
+      await AsyncStorage.setItem(getScopedFollowedArtistsKey(activeUserId), JSON.stringify(newArtists));
+      await AsyncStorage.setItem(getScopedFollowedArtistIdsKey(activeUserId), JSON.stringify(newIds));
     } catch (e) {
       console.warn('[AudioStore] AsyncStorage save followed artists error:', e);
     }
@@ -463,7 +480,8 @@ export const useAudioStore = create<AudioState>((set, get) => ({
 
   loadFollowedArtists: async () => {
     try {
-      const raw = await AsyncStorage.getItem('@nouble_followed_artists');
+      const uid = get().activeUserId;
+      const raw = await AsyncStorage.getItem(getScopedFollowedArtistsKey(uid));
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
@@ -558,27 +576,26 @@ export const useAudioStore = create<AudioState>((set, get) => ({
 
   loadSavedLibraryTracks: async () => {
     try {
-      const [rawLib, rawGuestLikes, rawGuestLikeIds] = await Promise.all([
+      const uid = get().activeUserId;
+      const [rawLib, rawScopedLikes, rawScopedLikeIds] = await Promise.all([
         AsyncStorage.getItem('@a7_saved_library_tracks_v1'),
-        AsyncStorage.getItem('@guest_liked_track_objects_v1'),
-        AsyncStorage.getItem('@guest_liked_tracks'),
+        AsyncStorage.getItem(getScopedLikedTracksKey(uid)),
+        AsyncStorage.getItem(getScopedLikedIdsKey(uid)),
       ]);
       const parsedLib = rawLib ? JSON.parse(rawLib) : [];
-      const parsedGuestLikes = rawGuestLikes ? JSON.parse(rawGuestLikes) : [];
-      const parsedGuestIds = rawGuestLikeIds ? JSON.parse(rawGuestLikeIds) : [];
+      const parsedScopedLikes = rawScopedLikes ? JSON.parse(rawScopedLikes) : [];
+      const parsedScopedIds = rawScopedLikeIds ? JSON.parse(rawScopedLikeIds) : [];
 
       const updateObj: Partial<AudioState> = {};
       if (Array.isArray(parsedLib)) {
         updateObj.savedLibraryTracks = parsedLib;
         updateObj.savedLibraryTrackIds = parsedLib.map((t: any) => t?.videoId).filter(Boolean);
       }
-      if (Array.isArray(parsedGuestLikes)) {
-        updateObj.guestLikedTracks = parsedGuestLikes;
+      if (Array.isArray(parsedScopedLikes)) {
+        updateObj.guestLikedTracks = parsedScopedLikes;
       }
-      if (!get().activeUserId && Array.isArray(parsedGuestIds) && get().likedTrackIds.length === 0) {
-        updateObj.likedTrackIds = parsedGuestIds;
-      } else if (Array.isArray(parsedGuestIds) && get().likedTrackIds.length === 0 && parsedGuestIds.length > 0) {
-        updateObj.likedTrackIds = parsedGuestIds;
+      if (Array.isArray(parsedScopedIds) && get().likedTrackIds.length === 0) {
+        updateObj.likedTrackIds = parsedScopedIds;
       }
       set(updateObj);
     } catch (e) {
@@ -609,9 +626,28 @@ export const useAudioStore = create<AudioState>((set, get) => ({
   },
 
   getUserTopVibe: () => {
-    const { history } = get();
+    const { history, activeUserId, guestLikedTracks } = get();
     if (!history || history.length === 0) {
-      return { vibeName: 'Workout Phonk', query: 'Workout Phonk Gym Aggressive Beats' };
+      if (activeUserId) {
+        const yt = getCachedYouTubeTasteProfileSync(activeUserId);
+        if (yt && yt.seedQueries.length > 0) {
+          return {
+            vibeName: yt.topArtists[0] ? `${yt.topArtists[0]} Mix` : 'YouTube Mix',
+            query: yt.seedQueries[0],
+          };
+        }
+      }
+      if (guestLikedTracks && guestLikedTracks.length > 0) {
+        const lead = guestLikedTracks[0];
+        const cleanArt = cleanArtistForLockScreen(lead.artist || '');
+        if (cleanArt) {
+          return {
+            vibeName: `${cleanArt} Mix`,
+            query: `${cleanArt} Official Music`,
+          };
+        }
+      }
+      return { vibeName: 'Top Hits', query: 'Official Top Trending Music 2026' };
     }
     const counts: Record<string, number> = {
       'Rai': 0,
@@ -636,13 +672,30 @@ export const useAudioStore = create<AudioState>((set, get) => ({
       if (chillTerms.some(k => text.includes(k))) counts['Chill Stride'] += 3;
     }
 
-    let topVibe = 'Workout Phonk';
+    let topVibe = '';
     let maxCount = 0;
     for (const [key, count] of Object.entries(counts)) {
       if (count > maxCount) {
         maxCount = count;
         topVibe = key;
       }
+    }
+
+    if (maxCount === 0 || !topVibe) {
+      if (activeUserId) {
+        const yt = getCachedYouTubeTasteProfileSync(activeUserId);
+        if (yt && yt.seedQueries.length > 0) {
+          return {
+            vibeName: yt.topArtists[0] ? `${yt.topArtists[0]} Mix` : 'YouTube Mix',
+            query: yt.seedQueries[0],
+          };
+        }
+      }
+      const leadArt = cleanArtistForLockScreen(history[0]?.artist || '');
+      if (leadArt && !/^(artist|unknown)$/i.test(leadArt)) {
+        return { vibeName: `${leadArt} Mix`, query: `${leadArt} Official Music` };
+      }
+      return { vibeName: 'Top Hits', query: 'Official Top Trending Music 2026' };
     }
 
     const queries: Record<string, string> = {
@@ -653,7 +706,7 @@ export const useAudioStore = create<AudioState>((set, get) => ({
       'Chill Stride': 'Chill Walking Lofi Beats',
     };
 
-    return { vibeName: topVibe, query: queries[topVibe] || 'Workout Running Beats' };
+    return { vibeName: topVibe, query: queries[topVibe] || 'Official Top Trending Music 2026' };
   },
 
   setAudioQuality: (quality) => {
@@ -670,31 +723,110 @@ export const useAudioStore = create<AudioState>((set, get) => ({
   },
 
   setPlayerModalVisible: (visible) => set({ isPlayerModalVisible: visible }),
-  setActiveUserId: (userId) => {
+  setActiveUserId: async (userId) => {
+    const prevUserId = get().activeUserId;
     set({ activeUserId: userId });
     musicDnaService.setUserId(userId);
+
+    if (prevUserId === userId && userId !== null) {
+      return;
+    }
+
+    try {
+      const [idsRaw, tracksRaw, artistsRaw] = await Promise.all([
+        AsyncStorage.getItem(getScopedLikedIdsKey(userId)),
+        AsyncStorage.getItem(getScopedLikedTracksKey(userId)),
+        AsyncStorage.getItem(getScopedFollowedArtistsKey(userId)),
+      ]);
+
+      const scopedIds: string[] = idsRaw ? JSON.parse(idsRaw) : [];
+      const scopedTracks: Track[] = tracksRaw ? JSON.parse(tracksRaw) : [];
+      const scopedArtists: { id: string; name: string; avatar: string }[] = artistsRaw
+        ? JSON.parse(artistsRaw)
+        : [];
+
+      const dedupIds = Array.from(
+        new Set([
+          ...(Array.isArray(scopedIds) ? scopedIds : []),
+          ...(Array.isArray(scopedTracks) ? scopedTracks.map((t) => t?.videoId).filter(Boolean) : []),
+        ])
+      );
+
+      set({
+        likedTrackIds: dedupIds,
+        guestLikedTracks: Array.isArray(scopedTracks) ? scopedTracks : [],
+        followedArtists: Array.isArray(scopedArtists) ? scopedArtists : [],
+        followedArtistIds: Array.isArray(scopedArtists)
+          ? scopedArtists.map((a) => a?.id).filter(Boolean)
+          : [],
+      });
+    } catch (e) {
+      console.warn('[AudioStore] Scope switch error:', e);
+    }
   },
 
   fetchInitialLikes: async (userId) => {
     try {
       const liked = await getFirebaseLikedSongs(userId);
+      if (get().activeUserId && get().activeUserId !== userId) {
+        return;
+      }
+
+      const [scopedIdsRaw, scopedTracksRaw] = await Promise.all([
+        AsyncStorage.getItem(getScopedLikedIdsKey(userId)),
+        AsyncStorage.getItem(getScopedLikedTracksKey(userId)),
+      ]);
+      const storedIds: string[] = scopedIdsRaw ? JSON.parse(scopedIdsRaw) : [];
+      const storedTracks: Track[] = scopedTracksRaw ? JSON.parse(scopedTracksRaw) : [];
+
       const { likedTrackIds, guestLikedTracks } = get();
       const mergedIds = Array.from(
-        new Set([...liked.map((d) => d.videoId), ...likedTrackIds])
+        new Set([
+          ...liked.map((d) => d.videoId),
+          ...likedTrackIds,
+          ...(Array.isArray(storedIds) ? storedIds : []),
+        ].filter(Boolean))
       );
       const mapByVid = new Map<string, Track>();
-      for (const tr of [...liked, ...guestLikedTracks]) {
+      for (const tr of [
+        ...liked,
+        ...guestLikedTracks,
+        ...(Array.isArray(storedTracks) ? storedTracks : []),
+      ]) {
         if (tr?.videoId && !mapByVid.has(tr.videoId)) {
           mapByVid.set(tr.videoId, tr);
         }
       }
       const mergedTracks = Array.from(mapByVid.values());
       set({ likedTrackIds: mergedIds, guestLikedTracks: mergedTracks });
-      AsyncStorage.setItem('@guest_liked_tracks', JSON.stringify(mergedIds)).catch(() => { });
-      AsyncStorage.setItem('@guest_liked_track_objects_v1', JSON.stringify(mergedTracks)).catch(() => { });
+      AsyncStorage.setItem(getScopedLikedIdsKey(userId), JSON.stringify(mergedIds)).catch(() => { });
+      AsyncStorage.setItem(getScopedLikedTracksKey(userId), JSON.stringify(mergedTracks)).catch(() => { });
     } catch (e) {
       console.warn('[AudioStore] Fetch likes error:', e);
     }
+  },
+
+  ingestExternalLikedTracks: async (tracks, expectedUserId) => {
+    if (!Array.isArray(tracks) || tracks.length === 0) return;
+    const uid = expectedUserId ?? get().activeUserId;
+    if (!uid) return;
+    if (get().activeUserId && get().activeUserId !== uid) return;
+
+    const { likedTrackIds, guestLikedTracks } = get();
+    const mapByVid = new Map<string, Track>();
+    for (const tr of [...tracks, ...guestLikedTracks]) {
+      if (tr?.videoId && !mapByVid.has(tr.videoId)) {
+        mapByVid.set(tr.videoId, tr);
+      }
+    }
+    const mergedTracks = Array.from(mapByVid.values()).slice(0, 350);
+    const mergedIds = Array.from(
+      new Set([...tracks.map((t) => t.videoId), ...likedTrackIds].filter(Boolean))
+    );
+
+    set({ likedTrackIds: mergedIds, guestLikedTracks: mergedTracks });
+    AsyncStorage.setItem(getScopedLikedIdsKey(uid), JSON.stringify(mergedIds)).catch(() => {});
+    AsyncStorage.setItem(getScopedLikedTracksKey(uid), JSON.stringify(mergedTracks)).catch(() => {});
   },
 
   playTrack: async (track, queueOrUserId, indexOrInitialPos = 0, contextQueueOrContextName, contextName) => {
@@ -1312,14 +1444,14 @@ export const useAudioStore = create<AudioState>((set, get) => ({
       : [track, ...guestLikedTracks.filter((t) => t.videoId !== track.videoId)];
 
     set({ likedTrackIds: newLikedIds, guestLikedTracks: newGuestTracks });
-    AsyncStorage.setItem('@guest_liked_tracks', JSON.stringify(newLikedIds)).catch(() => { });
-    AsyncStorage.setItem('@guest_liked_track_objects_v1', JSON.stringify(newGuestTracks)).catch(() => { });
+    AsyncStorage.setItem(getScopedLikedIdsKey(activeUserId), JSON.stringify(newLikedIds)).catch(() => { });
+    AsyncStorage.setItem(getScopedLikedTracksKey(activeUserId), JSON.stringify(newGuestTracks)).catch(() => { });
+
+    musicDnaService.recordListeningSignal(track, isLiked ? 'unlike' : 'like').catch(() => { });
 
     if (!activeUserId) {
       return;
     }
-
-    musicDnaService.recordListeningSignal(track, isLiked ? 'unlike' : 'like').catch(() => { });
 
     try {
       if (isLiked) {
@@ -1377,7 +1509,7 @@ export const useAudioStore = create<AudioState>((set, get) => ({
       loadingTrackId: null,
       audioEngineAction: activeEngine === 'youtube' && !bridge ? { type: 'pause', id: Date.now() } : null,
     });
-    flushListeningSecondsToSupabase();
+    flushListeningSecondsToFirebase();
     const state = get();
     updateNowPlayingLockScreen(state.currentTrack, state.positionMillis, state.durationMillis, true);
   },
@@ -1547,7 +1679,7 @@ export const useAudioStore = create<AudioState>((set, get) => ({
       return;
     }
 
-    flushListeningSecondsToSupabase();
+    flushListeningSecondsToFirebase();
     const { repeatMode, currentTrack, activeEngine } = get();
     if (currentTrack) {
       musicDnaService.recordListeningSignal(currentTrack, 'complete').catch(() => { });
@@ -1719,7 +1851,7 @@ export const useAudioStore = create<AudioState>((set, get) => ({
   },
 
   stopTrack: async () => {
-    flushListeningSecondsToSupabase();
+    flushListeningSecondsToFirebase();
     fallbackInProgressVideoId = null;
     lastNativeErrorRecoveryKey = null;
     beginTrackPlayerTransition(1000);

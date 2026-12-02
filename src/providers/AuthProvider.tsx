@@ -1,276 +1,507 @@
-import React, { createContext, useState, useEffect, useContext } from 'react';
+import React, { createContext, useState, useEffect, useContext, useRef, useCallback } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
+  GoogleAuthProvider,
   onAuthStateChanged,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
+  signInWithCredential,
   signOut,
   updateProfile,
+  User as FirebaseAuthUser,
 } from 'firebase/auth';
 import { auth } from '../lib/firebase';
 import {
   getFirebaseUserProfile,
   upsertFirebaseUserProfile,
-  getEmailByUsername,
-  claimFirebaseUsername,
 } from '../services/firebaseMusicDb';
 import { useAudioStore } from '../store/useAudioStore';
 import { useNetworkStore } from '../services/networkService';
+import { useLanguageStore } from '../store/useLanguageStore';
+import {
+  clearGoogleOAuthTokens,
+  getValidGoogleAccessToken,
+  isRunningInExpoGo,
+  runGoogleOAuthFlowAsync,
+  saveGoogleOAuthTokens,
+} from '../config/googleAuth';
+import {
+  clearYouTubeTasteCache,
+  getCachedYouTubeTasteProfile,
+  syncYouTubeAccountData,
+  YouTubeAccountTasteProfile,
+} from '../services/youtubeAccountSyncService';
+import {
+  resetInfiniteRadioSession,
+  setRecommendationUserScope,
+} from '../services/infiniteRecommendationEngine';
+import { flushListeningSecondsToFirebase } from '../services/listeningTimeService';
 
 export type User = {
   id: string;
   email: string;
-  username?: string;
   full_name?: string;
-  avatar_url?: string;
+  username?: string;
   bio?: string;
   phone_number?: string;
-  notifications_enabled?: boolean;
-  notify_likes?: boolean | number;
-  notify_comments?: boolean | number;
-  notify_follows?: boolean | number;
-  push_token?: string;
-  [key: string]: any;
+  avatar_url?: string;
+  total_listening_seconds?: number;
+  auth_provider?: 'google';
+  youtube_channel_id?: string;
+  youtube_channel_title?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+type AuthSession = {
+  token: string;
+  user: User;
 };
 
 type AuthContextType = {
-  session: string | null;
+  session: AuthSession | null;
   user: User | null;
   loading: boolean;
   isGuest: boolean;
-  login: (data: any) => Promise<{ data: any; error: any }>;
-  register: (data: any) => Promise<{ data: any; error: any }>;
+  youtubeProfile: YouTubeAccountTasteProfile | null;
+  youtubeSyncing: boolean;
+  signInWithGoogle: (options?: {
+    includeYouTubeScope?: boolean;
+  }) => Promise<{ data: AuthSession | null; error: string | null }>;
+  syncYouTubeNow: (options?: {
+    promptReauthIfMissingScope?: boolean;
+  }) => Promise<YouTubeAccountTasteProfile | null>;
   logout: () => Promise<void>;
-  updateUser: (newData: Partial<User>) => Promise<void>;
+  updateUser: (updates: Partial<User>) => Promise<void>;
 };
 
-const AuthContext = createContext<AuthContextType>({} as AuthContextType);
+const AuthContext = createContext<AuthContextType>({
+  session: null,
+  user: null,
+  loading: true,
+  isGuest: true,
+  youtubeProfile: null,
+  youtubeSyncing: false,
+  signInWithGoogle: async () => ({ data: null, error: null }),
+  syncYouTubeNow: async () => null,
+  logout: async () => {},
+  updateUser: async () => {},
+});
+
+function buildFallbackHandle(email?: string | null, displayName?: string | null, uid?: string): string {
+  const rawBase = (email ? email.split('@')[0] : displayName) || '';
+  const cleaned = rawBase.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 18);
+  if (cleaned.length >= 3) return cleaned;
+  return `a7_${(uid || 'listener').slice(0, 6).toLowerCase()}`;
+}
+
+function mapGoogleAuthError(error: any, isAr: boolean): string {
+  const msg = String(error?.message || error?.code || '');
+  if (msg === 'OAUTH_CANCELLED') {
+    return isAr ? 'تم إلغاء تسجيل الدخول عبر Google.' : 'Google sign-in was cancelled.';
+  }
+  if (msg === 'OAUTH_REQUIRES_NATIVE_IPA') {
+    return isAr
+      ? 'تسجيل الدخول عبر Google يتطلب تثبيت أحدث ملف IPA، يمكنك الدخول بالبريد الإلكتروني أو متابعة الاستماع كضيف.'
+      : 'Google sign-in requires the latest IPA build. You can sign in via Email or continue as Guest.';
+  }
+  if (msg.includes('network-request-failed') || msg.toLowerCase().includes('network')) {
+    return isAr
+      ? 'تعذر الاتصال بالإنترنت. تحقق من الشبكة وحاول مجدداً.'
+      : 'Network error. Please check your connection and try again.';
+  }
+  if (msg.includes('redirect_uri_mismatch') || msg.includes('invalid_request')) {
+    return isAr
+      ? 'تعذر التحقق من رابط العودة OAuth، يرجى المحاولة مرة أخرى.'
+      : 'OAuth redirect verification failed. Please try again.';
+  }
+  if (msg.includes('access_denied')) {
+    return isAr
+      ? 'لم يتم منح صلاحية الوصول إلى حساب Google / YouTube.'
+      : 'Access to your Google / YouTube account was denied.';
+  }
+  return isAr
+    ? 'تعذر تسجيل الدخول عبر Google. يرجى المحاولة مرة أخرى.'
+    : 'Could not sign in with Google. Please try again.';
+}
 
 export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
-  const [session, setSession] = useState<string | null>(null);
+  const [session, setSession] = useState<AuthSession | null>(null);
   const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [youtubeProfile, setYoutubeProfile] = useState<YouTubeAccountTasteProfile | null>(null);
+  const [youtubeSyncing, setYoutubeSyncing] = useState(false);
 
-  const updateUser = async (newData: Partial<User>) => {
-    if (!user) return;
-    const updatedUser = { ...user, ...newData };
-    setUser(updatedUser);
-    await AsyncStorage.setItem('userData', JSON.stringify(updatedUser));
-    try {
-      await upsertFirebaseUserProfile(user.id, newData);
-    } catch (e) {
-      console.warn('Failed to update profile in Firestore:', e);
-    }
-  };
+  const activeSignInUidRef = useRef<string | null>(null);
+  const manualSignInInFlightRef = useRef(false);
 
-  useEffect(() => {
-    let isMounted = true;
+  const runYouTubeSyncForUser = useCallback(
+    async (
+      uid: string,
+      options?: { syncPlaylistsToFirestore?: boolean; force?: boolean }
+    ): Promise<YouTubeAccountTasteProfile | null> => {
+      if (!uid) return null;
+      setYoutubeSyncing(true);
+      try {
+        const profile = await syncYouTubeAccountData(uid, {
+          syncPlaylistsToFirestore: options?.syncPlaylistsToFirestore ?? true,
+          force: options?.force ?? false,
+        });
+        setYoutubeProfile(profile);
 
-    // 1. Instant 0ms local UI cache restore (Firebase Sync activates once auth.currentUser hydrates)
-    AsyncStorage.multiGet(['userToken', 'userData'])
-      .then(async (pairs) => {
-        if (!isMounted) return;
-        const storedToken = pairs[0]?.[1];
-        const storedUser = pairs[1]?.[1];
-        if (storedToken && storedUser) {
-          const parsedUser = JSON.parse(storedUser);
-          setSession(storedToken);
-          setUser(parsedUser);
-          if (parsedUser?.id) {
-            await auth.authStateReady();
-            if (isMounted && auth.currentUser?.uid === parsedUser.id) {
-              useAudioStore.getState().setActiveUserId(parsedUser.id);
-              useAudioStore.getState().fetchInitialLikes(parsedUser.id);
-            }
-          }
+        if (profile.likedMusicTracks.length > 0) {
+          await useAudioStore
+            .getState()
+            .ingestExternalLikedTracks(profile.likedMusicTracks, uid);
         }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (isMounted) setLoading(false);
-      });
 
-    // 2. Firebase Auth state listener
-    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
-      if (!isMounted) return;
-      if (!fbUser) {
-        setSession(null);
-        setUser(null);
-        useAudioStore.getState().setActiveUserId(null);
-        await AsyncStorage.multiRemove(['userToken', 'userData']).catch(() => {});
-        return;
+        // Enrich user state locally with synced YouTube channel info
+        if (profile.channelId || profile.channelTitle || profile.channelAvatar) {
+          setUser((prev) => {
+            if (!prev || prev.id !== uid) return prev;
+            const nextUser: User = {
+              ...prev,
+              youtube_channel_id: profile.channelId || prev.youtube_channel_id,
+              youtube_channel_title: profile.channelTitle || prev.youtube_channel_title,
+              avatar_url: prev.avatar_url || profile.channelAvatar || undefined,
+            };
+            AsyncStorage.setItem('userData', JSON.stringify(nextUser)).catch(() => {});
+            setSession((prevSess) =>
+              prevSess && prevSess.user.id === uid ? { ...prevSess, user: nextUser } : prevSess
+            );
+            return nextUser;
+          });
+        }
+
+        if (profile.syncStatus === 'synced') {
+          resetInfiniteRadioSession();
+        }
+        return profile;
+      } catch (e) {
+        console.warn('[AuthProvider] YouTube sync warning:', e);
+        return null;
+      } finally {
+        setYoutubeSyncing(false);
+      }
+    },
+    []
+  );
+
+  const hydrateFirebaseUser = useCallback(
+    async (fbUser: FirebaseAuthUser, options?: { awaitYouTubeSync?: boolean }): Promise<AuthSession> => {
+      const token = await fbUser.getIdToken();
+      let remoteProfile = null;
+      try {
+        remoteProfile = await getFirebaseUserProfile(fbUser.uid);
+      } catch {}
+
+      const resolvedAvatar =
+        remoteProfile?.avatar_url && !remoteProfile.avatar_url.startsWith('avatar:')
+          ? remoteProfile.avatar_url
+          : fbUser.photoURL || remoteProfile?.avatar_url || undefined;
+
+      const resolvedName =
+        fbUser.displayName || remoteProfile?.full_name || 'A7 Listener';
+
+      const resolvedUsername =
+        remoteProfile?.username || buildFallbackHandle(fbUser.email, resolvedName, fbUser.uid);
+
+      const appUser: User = {
+        id: fbUser.uid,
+        email: fbUser.email || remoteProfile?.email || '',
+        full_name: resolvedName,
+        username: resolvedUsername,
+        bio: remoteProfile?.bio,
+        phone_number: remoteProfile?.phone_number,
+        avatar_url: resolvedAvatar,
+        total_listening_seconds: remoteProfile?.total_listening_seconds ?? 0,
+        auth_provider: 'google',
+        created_at: remoteProfile?.created_at,
+        updated_at: new Date().toISOString(),
+      };
+
+      // Persist ONLY strict firestore.rules-whitelisted fields
+      upsertFirebaseUserProfile(fbUser.uid, {
+        id: appUser.id,
+        email: appUser.email,
+        full_name: appUser.full_name,
+        username: appUser.username,
+        bio: appUser.bio,
+        phone_number: appUser.phone_number,
+        avatar_url: appUser.avatar_url,
+      }).catch(() => {});
+
+      const nextSession: AuthSession = { token, user: appUser };
+      setSession(nextSession);
+      setUser(appUser);
+      await AsyncStorage.multiSet([
+        ['userToken', token],
+        ['userData', JSON.stringify(appUser)],
+      ]);
+
+      await setRecommendationUserScope(fbUser.uid);
+      const audioStore = useAudioStore.getState();
+      await audioStore.setActiveUserId(fbUser.uid);
+      await audioStore.fetchInitialLikes(fbUser.uid);
+
+      const cachedYt = await getCachedYouTubeTasteProfile(fbUser.uid);
+      if (cachedYt) {
+        setYoutubeProfile(cachedYt);
+        if (cachedYt.likedMusicTracks.length > 0) {
+          await useAudioStore
+            .getState()
+            .ingestExternalLikedTracks(cachedYt.likedMusicTracks, fbUser.uid);
+        }
       }
 
+      const tokenStatus = await getValidGoogleAccessToken(fbUser.uid).catch(() => ({
+        accessToken: null,
+        hasYouTubeScope: false,
+      }));
+      if (tokenStatus.accessToken && tokenStatus.hasYouTubeScope) {
+        if (options?.awaitYouTubeSync) {
+          await runYouTubeSyncForUser(fbUser.uid, {
+            syncPlaylistsToFirestore: true,
+            force: true,
+          });
+        } else {
+          // Background sync uses 6-hour quota-safe cache unless expired or stale
+          runYouTubeSyncForUser(fbUser.uid, {
+            syncPlaylistsToFirestore: true,
+            force: false,
+          }).catch(() => {});
+        }
+      }
+
+      return nextSession;
+    },
+    [runYouTubeSyncForUser]
+  );
+
+  // Restore local cache fast & subscribe to Firebase Auth state
+  useEffect(() => {
+    let mounted = true;
+
+    const loadCachedSession = async () => {
       try {
-        const token = await fbUser.getIdToken();
-        setSession(token);
-        await AsyncStorage.setItem('userToken', token);
-        useAudioStore.getState().setActiveUserId(fbUser.uid);
-        useAudioStore.getState().fetchInitialLikes(fbUser.uid);
+        const [token, userDataStr] = await Promise.all([
+          AsyncStorage.getItem('userToken'),
+          AsyncStorage.getItem('userData'),
+        ]);
+        if (mounted && token && userDataStr) {
+          const parsedUser: User = JSON.parse(userDataStr);
+          setSession({ token, user: parsedUser });
+          setUser(parsedUser);
+          await setRecommendationUserScope(parsedUser.id);
+          await useAudioStore.getState().setActiveUserId(parsedUser.id);
 
-        const profile = await getFirebaseUserProfile(fbUser.uid).catch(() => null);
-        if (!isMounted) return;
-
-        const currentUser: User = {
-          id: fbUser.uid,
-          email: fbUser.email || profile?.email || '',
-          username: profile?.username || fbUser.email?.split('@')[0] || 'user',
-          full_name: profile?.full_name || fbUser.displayName || 'A7 Listener',
-          avatar_url: profile?.avatar_url || fbUser.photoURL || undefined,
-          bio: profile?.bio,
-          phone_number: profile?.phone_number,
-        };
-        setUser(currentUser);
-        await AsyncStorage.setItem('userData', JSON.stringify(currentUser));
-        useNetworkStore.getState().recordSuccessfulLogin();
+          const cachedYt = await getCachedYouTubeTasteProfile(parsedUser.id);
+          if (mounted && cachedYt) {
+            setYoutubeProfile(cachedYt);
+          }
+        } else if (mounted) {
+          await setRecommendationUserScope(null);
+          await useAudioStore.getState().setActiveUserId(null);
+        }
       } catch {
-        // Offline fallback preserves cached session
+      } finally {
+        if (mounted) setLoading(false);
+      }
+    };
+    loadCachedSession();
+
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (!mounted) return;
+      if (fbUser) {
+        // Avoid double-sync race while signInWithGoogle is saving OAuth tokens & hydrating
+        if (manualSignInInFlightRef.current && activeSignInUidRef.current === fbUser.uid) {
+          return;
+        }
+        try {
+          await hydrateFirebaseUser(fbUser, { awaitYouTubeSync: false });
+          await useNetworkStore.getState().recordSuccessfulLogin();
+        } catch (err) {
+          console.warn('[AuthProvider] Auth state hydrate warning:', err);
+        } finally {
+          if (mounted) setLoading(false);
+        }
+      } else {
+        setSession(null);
+        setUser(null);
+        setYoutubeProfile(null);
+        await AsyncStorage.multiRemove(['userToken', 'userData']);
+        await setRecommendationUserScope(null);
+        await useAudioStore.getState().setActiveUserId(null);
+        resetInfiniteRadioSession();
+        if (mounted) setLoading(false);
       }
     });
 
     return () => {
-      isMounted = false;
+      mounted = false;
       unsubscribe();
     };
-  }, []);
+  }, [hydrateFirebaseUser]);
 
-  const mapAuthError = (err: any, fallback: string): Error => {
-    const code = err?.code || '';
-    switch (code) {
-      case 'auth/invalid-credential':
-      case 'auth/wrong-password':
-      case 'auth/user-not-found':
-        return new Error('اسم المستخدم أو كلمة المرور غير صحيحة.');
-      case 'auth/invalid-email':
-        return new Error('صيغة البريد الإلكتروني غير صحيحة.');
-      case 'auth/email-already-in-use':
-        return new Error('هذا البريد الإلكتروني مسجل بالفعل.');
-      case 'auth/weak-password':
-        return new Error('كلمة المرور ضعيفة جداً، استخدم 6 أحرف على الأقل.');
-      case 'auth/too-many-requests':
-        return new Error('محاولات كثيرة متتالية، يرجى الانتظار قليلاً ثم المحاولة.');
-      case 'auth/network-request-failed':
-        return new Error('تعذر الاتصال بالشبكة، يرجى التحقق من الإنترنت.');
-      default:
-        return new Error(fallback);
-    }
-  };
+  const signInWithGoogle = useCallback(
+    async (options?: {
+      includeYouTubeScope?: boolean;
+    }): Promise<{ data: AuthSession | null; error: string | null }> => {
+      const isAr = useLanguageStore.getState().language === 'ar';
+      manualSignInInFlightRef.current = true;
+      activeSignInUidRef.current = null;
 
-  const login = async (loginData: { identifier: string; password: string }) => {
-    try {
-      let email = loginData.identifier.trim().toLowerCase().replace(/^@/, '');
-      if (!email.includes('@')) {
-        const resolvedEmail = await getEmailByUsername(email);
-        if (!resolvedEmail) {
-          return {
-            data: null,
-            error: new Error('اسم المستخدم غير مسجل لدينا.'),
-          };
+      try {
+        const tokens = await runGoogleOAuthFlowAsync({
+          includeYouTubeScope: options?.includeYouTubeScope ?? false,
+          language: isAr ? 'ar' : 'en',
+        });
+
+        const credential = GoogleAuthProvider.credential(
+          tokens.idToken || null,
+          tokens.accessToken || null
+        );
+        const userCredential = await signInWithCredential(auth, credential);
+        const fbUser = userCredential.user;
+        activeSignInUidRef.current = fbUser.uid;
+
+        // Save Google OAuth + YouTube tokens BEFORE hydrating so YouTube API calls succeed immediately
+        await saveGoogleOAuthTokens(fbUser.uid, tokens);
+
+        const nextSession = await hydrateFirebaseUser(fbUser, {
+          awaitYouTubeSync: true,
+        });
+        await useNetworkStore.getState().recordSuccessfulLogin();
+
+        return { data: nextSession, error: null };
+      } catch (err: any) {
+        console.warn('[AuthProvider] Google sign-in error:', err?.message || err);
+        return { data: null, error: mapGoogleAuthError(err, isAr) };
+      } finally {
+        manualSignInInFlightRef.current = false;
+        activeSignInUidRef.current = null;
+      }
+    },
+    [hydrateFirebaseUser]
+  );
+
+  const syncYouTubeNow = useCallback(
+    async (options?: {
+      promptReauthIfMissingScope?: boolean;
+    }): Promise<YouTubeAccountTasteProfile | null> => {
+      if (!user?.id) return null;
+      const isAr = useLanguageStore.getState().language === 'ar';
+
+      const tokenStatus = await getValidGoogleAccessToken(user.id);
+      if (
+        (!tokenStatus.accessToken || !tokenStatus.hasYouTubeScope) &&
+        options?.promptReauthIfMissingScope
+      ) {
+        try {
+          const freshTokens = await runGoogleOAuthFlowAsync({
+            includeYouTubeScope: true,
+            loginHint: user.email || undefined,
+            language: isAr ? 'ar' : 'en',
+          });
+          await saveGoogleOAuthTokens(user.id, freshTokens);
+        } catch (err) {
+          console.warn('[AuthProvider] YouTube scope re-auth cancelled/failed:', err);
+          return null;
         }
-        email = resolvedEmail;
       }
 
-      const cred = await signInWithEmailAndPassword(auth, email, loginData.password);
-      const fbUser = cred.user;
-      const token = await fbUser.getIdToken();
-      const userProfile = await getFirebaseUserProfile(fbUser.uid).catch(() => null);
-
-      const loggedInUser: User = {
-        id: fbUser.uid,
-        email: fbUser.email || email,
-        username: userProfile?.username || email.split('@')[0],
-        full_name: userProfile?.full_name || fbUser.displayName || 'A7 Listener',
-        avatar_url: userProfile?.avatar_url || fbUser.photoURL || undefined,
-        bio: userProfile?.bio,
-        phone_number: userProfile?.phone_number,
-      };
-
-      setSession(token);
-      setUser(loggedInUser);
-      useAudioStore.getState().setActiveUserId(fbUser.uid);
-      await AsyncStorage.setItem('userToken', token);
-      await AsyncStorage.setItem('userData', JSON.stringify(loggedInUser));
-      await useNetworkStore.getState().recordSuccessfulLogin();
-
-      return { data: { token, user: loggedInUser }, error: null };
-    } catch (e: any) {
-      return { data: null, error: mapAuthError(e, 'تعذر تسجيل الدخول، يرجى المحاولة ثانية.') };
-    }
-  };
-
-  const register = async (registerData: {
-    full_name: string;
-    email: string;
-    password: string;
-    username: string;
-    phone_number?: string;
-  }) => {
-    try {
-      const cleanEmail = registerData.email.trim().toLowerCase();
-      const cleanUsername = registerData.username.trim().toLowerCase().replace(/^@/, '');
-
-      const cred = await createUserWithEmailAndPassword(
-        auth,
-        cleanEmail,
-        registerData.password
-      );
-      const fbUser = cred.user;
-
-      if (registerData.full_name) {
-        await updateProfile(fbUser, { displayName: registerData.full_name }).catch(() => {});
-      }
-
-      await upsertFirebaseUserProfile(fbUser.uid, {
-        id: fbUser.uid,
-        email: cleanEmail,
-        username: cleanUsername,
-        full_name: registerData.full_name,
-        phone_number: registerData.phone_number || '',
+      return runYouTubeSyncForUser(user.id, {
+        syncPlaylistsToFirestore: true,
+        force: true,
       });
-      await claimFirebaseUsername(cleanUsername, fbUser.uid, cleanEmail);
+    },
+    [user?.id, user?.email, runYouTubeSyncForUser]
+  );
 
-      const token = await fbUser.getIdToken();
-      const registeredUser: User = {
-        id: fbUser.uid,
-        email: cleanEmail,
-        username: cleanUsername,
-        full_name: registerData.full_name,
-        phone_number: registerData.phone_number,
-      };
+  const updateUser = useCallback(
+    async (updates: Partial<User>) => {
+      try {
+        if (auth.currentUser && (updates.full_name || updates.avatar_url)) {
+          await updateProfile(auth.currentUser, {
+            displayName: updates.full_name || auth.currentUser.displayName || undefined,
+            photoURL:
+              updates.avatar_url && !updates.avatar_url.startsWith('avatar:')
+                ? updates.avatar_url
+                : auth.currentUser.photoURL || undefined,
+          }).catch(() => {});
+        }
+        if (user?.id) {
+          const allowedFirestoreUpdates: Record<string, any> = {};
+          if (updates.full_name !== undefined) allowedFirestoreUpdates.full_name = updates.full_name;
+          if (updates.username !== undefined) allowedFirestoreUpdates.username = updates.username;
+          if (updates.bio !== undefined) allowedFirestoreUpdates.bio = updates.bio;
+          if (updates.phone_number !== undefined) allowedFirestoreUpdates.phone_number = updates.phone_number;
+          if (updates.avatar_url !== undefined) allowedFirestoreUpdates.avatar_url = updates.avatar_url;
 
-      setSession(token);
-      setUser(registeredUser);
-      useAudioStore.getState().setActiveUserId(fbUser.uid);
-      await AsyncStorage.setItem('userToken', token);
-      await AsyncStorage.setItem('userData', JSON.stringify(registeredUser));
-      await useNetworkStore.getState().recordSuccessfulLogin();
+          if (Object.keys(allowedFirestoreUpdates).length > 0) {
+            await upsertFirebaseUserProfile(user.id, allowedFirestoreUpdates);
+          }
+        }
 
-      return { data: { token, user: registeredUser }, error: null };
-    } catch (e: any) {
-      return { data: null, error: mapAuthError(e, 'تعذر إنشاء الحساب، يرجى المحاولة ثانية.') };
-    }
-  };
+        setUser((prev) => {
+          const updated = prev ? { ...prev, ...updates } : (updates as User);
+          AsyncStorage.setItem('userData', JSON.stringify(updated)).catch(() => {});
+          setSession((prevSess) =>
+            prevSess ? { ...prevSess, user: updated } : prevSess
+          );
+          return updated;
+        });
+      } catch (error) {
+        console.error('Failed to update user:', error);
+      }
+    },
+    [user?.id]
+  );
 
-  const logout = async () => {
+  const logout = useCallback(async () => {
+    const uidToClear = user?.id;
     try {
       try {
         await useAudioStore.getState().stopTrack();
       } catch (audioErr) {
         console.warn('Error stopping audio on logout:', audioErr);
       }
+
+      await flushListeningSecondsToFirebase().catch(() => {});
+      if (uidToClear) {
+        await clearGoogleOAuthTokens(uidToClear).catch(() => {});
+        await clearYouTubeTasteCache(uidToClear).catch(() => {});
+      }
+
       await signOut(auth);
       setSession(null);
       setUser(null);
+      setYoutubeProfile(null);
       await AsyncStorage.multiRemove(['userToken', 'userData']);
+
+      await setRecommendationUserScope(null);
+      await useAudioStore.getState().setActiveUserId(null);
+      resetInfiniteRadioSession();
     } catch (error) {
       console.error('Error during logout:', error);
     }
-  };
+  }, [user?.id]);
 
   const isGuest = !session;
 
   return (
-    <AuthContext.Provider value={{ session, user, loading, isGuest, login, register, logout, updateUser }}>
+    <AuthContext.Provider
+      value={{
+        session,
+        user,
+        loading,
+        isGuest,
+        youtubeProfile,
+        youtubeSyncing,
+        signInWithGoogle,
+        syncYouTubeNow,
+        logout,
+        updateUser,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

@@ -51,7 +51,7 @@ interface MusicScreenOrchestratorProps {
 export const MusicScreenOrchestrator: React.FC<MusicScreenOrchestratorProps> = ({
   navigation,
 }) => {
-  const { user } = useAuth();
+  const { user, youtubeProfile } = useAuth();
   const { theme, isDark } = useTheme();
   const miniPlayerBottomGap = useMiniPlayerBottomGap();
   const { onScroll: onDockScroll } = useDockScrollTracker();
@@ -86,13 +86,30 @@ export const MusicScreenOrchestrator: React.FC<MusicScreenOrchestratorProps> = (
 
   const styles = useMemo(() => createMusicThemedStyles(theme, isDark), [theme, isDark]);
 
-  // Sync active user with DNA engine
+  const scopeSyncSignature = `${user?.id || 'guest'}::${youtubeProfile?.syncedAt || 0}`;
+  const lastScopeSyncRef = useRef<string | null>(null);
+
+  // Sync active user & YouTube taste cleanly with DNA engine
   useEffect(() => {
-    if (user?.id) {
-      useAudioStore.getState().setActiveUserId(user.id);
-      musicDnaService.setUserId(user.id);
+    const uid = user?.id || null;
+    useAudioStore.getState().setActiveUserId(uid);
+    musicDnaService.setUserId(uid);
+
+    if (lastScopeSyncRef.current === null) {
+      lastScopeSyncRef.current = scopeSyncSignature;
+      return;
     }
-  }, [user?.id]);
+
+    if (lastScopeSyncRef.current !== scopeSyncSignature) {
+      lastScopeSyncRef.current = scopeSyncSignature;
+      setSections(MusicDataEngine.getSectionsSync(activeFilter, history));
+      if (useNetworkStore.getState().isOnline) {
+        MusicDataEngine.refreshFeeds(activeFilter)
+          .then((fresh) => setSections(fresh))
+          .catch(() => {});
+      }
+    }
+  }, [user?.id, scopeSyncSignature, activeFilter, history]);
 
   // Progressive Mounting Trigger: mount bottom sections smoothly after initial paint
   useEffect(() => {

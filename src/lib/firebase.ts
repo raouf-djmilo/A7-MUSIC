@@ -11,7 +11,7 @@ import { getFirestore, initializeFirestore, Firestore } from 'firebase/firestore
 
 export const firebaseConfig = {
   apiKey: 'AIzaSyAEU3BZteq_OvKEWmK7GKJZAZH5zV4WTNs',
-  authDomain: 'a7-music-app-dz.firebaseapp.com',
+  authDomain: 'music.a7guide.click',
   projectId: 'a7-music-app-dz',
   storageBucket: 'a7-music-app-dz.firebasestorage.app',
   messagingSenderId: '311336299532',

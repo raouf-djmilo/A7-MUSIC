@@ -50,10 +50,10 @@ export const HomeAmbientCanvas: React.FC<HomeAmbientCanvasProps> = React.memo(({
             },
           ]}
           contentFit="cover"
-          blurRadius={Platform.OS === 'ios' ? 64 : 36}
-          priority="high"
+          blurRadius={Platform.OS === 'ios' ? 42 : 28}
+          priority="low"
           cachePolicy="memory-disk"
-          transition={120}
+          transition={90}
         />
       )}
 

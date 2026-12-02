@@ -14,24 +14,25 @@ import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
 
 import { useAudioStore } from '../../../store/useAudioStore';
-import { APPLE_HEADER_METRICS } from '../../../theme/AppleLiquidTokens';
 import { useDynamicOrientationMotion } from '../../../hooks/useDynamicOrientationMotion';
 import type { CoverFlowMusicCarouselProps } from '../types/home.types';
 import { wrapCircularIndex } from '../utils/homeTrackUtils';
 import { getUniversalStudioArtworkSource } from '../../../utils/artworkHelper';
 import { LiquidGlassDiscCard } from './LiquidGlassDiscCard';
 
-// Fast, crisp Apple spring (high stiffness, light mass -> zero sluggish tail)
+// Snappy critically-damped Apple spring -> crisp response with zero tail wobble
 const CAROUSEL_SPRING = {
-  damping: 28,
-  stiffness: 360,
-  mass: 0.55,
+  damping: 30,
+  stiffness: 380,
+  mass: 0.52,
 };
 
-// Persistent 5-slot pool across both Portrait & Landscape (zero unmount glitches on rotation)
-const SLOT_OFFSETS = [-2, -1, 0, 1, 2];
+// Debounce playback switch during rapid multi-card flicking so fast swipes stay lock-free 120fps
+const SWIPE_AUDIO_SETTLE_DELAY_MS = 250;
+
+// Persistent 7-slot pool across Portrait & Landscape: slots at ±3 sit at opacity=0 before recycling
+const SLOT_OFFSETS = [-3, -2, -1, 0, 1, 2, 3];
 const SLOT_POOL_SIZE = SLOT_OFFSETS.length;
-// Trigger background prefetch 8 cards before the end so forward discovery never runs dry or loops
 const PREFETCH_AHEAD_THRESHOLD = 8;
 
 const clampIndex = (idx: number, length: number): number => {
@@ -41,9 +42,10 @@ const clampIndex = (idx: number, length: number): number => {
 };
 
 /**
- * 120fps Apple Liquid Glass timeline-radio swipe carousel.
- * - Portrait: Single centered Apple Music-sized full-bleed cover card.
- * - Landscape: Book-page / CD-stack Circular Vinyl Disc cover-flow carousel.
+ * 120fps Apple Liquid Glass timeline-radio swipe carousel:
+ * - Portrait: Centered Apple Music square hero cover + Liquid Glass marquee bar.
+ * - Landscape: Smooth multi-card horizontal fanned carousel with locked horizontal Pan priority.
+ * - Zero audio/network thrashing on rapid multi-card flicks (`SWIPE_AUDIO_SETTLE_DELAY_MS`).
  */
 export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = React.memo(({
   tracks,
@@ -58,35 +60,37 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
     safeInsets,
   } = useDynamicOrientationMotion();
 
-  const currentTrack = useAudioStore((s) => s.currentTrack);
-  const isMiniPlayerSuppressed = useAudioStore((s) => s.isMiniPlayerSuppressed);
+  // Only re-render for structural boolean changes, NOT on every track play/skip
+  const hasMiniPlayer = useAudioStore((s) =>
+    Boolean(s.currentTrack && !s.isMiniPlayerSuppressed)
+  );
   const playTrack = useAudioStore((s) => s.playTrack);
   const setPlayerModalVisible = useAudioStore((s) => s.setPlayerModalVisible);
 
-  const hasMiniPlayer = Boolean(currentTrack && !isMiniPlayerSuppressed);
-
   const { cardWidth, cardHeight, cardSpacing, dragUnitPx } = useMemo(() => {
     if (isLandscape) {
-      const topReserved = Math.max(safeInsets.top, 8) + 38;
+      const topReserved = Math.max(safeInsets.top, 8) + 46;
       const bottomReserved = (hasMiniPlayer ? 112 : 66) + Math.max(safeInsets.bottom - 14, 0);
-      const stageAvailableH = Math.max(145, windowHeight - topReserved - bottomReserved);
-      const squareSize = Math.max(138, Math.min(Math.round(stageAvailableH - 12), 214));
-      const spacing = Math.round(squareSize * 0.72);
+      const stageAvailableH = Math.max(150, windowHeight - topReserved - bottomReserved);
+      const footerH = 48;
+      const squareSize = Math.max(128, Math.min(Math.round(stageAvailableH - footerH - 16), 204));
+      const spacing = Math.round(squareSize * 0.78);
       return {
         cardWidth: squareSize,
-        cardHeight: squareSize,
+        cardHeight: squareSize + footerH + 8,
         cardSpacing: spacing,
-        dragUnitPx: Math.max(60, Math.round(spacing * 0.85)),
+        dragUnitPx: Math.max(58, Math.round(spacing * 0.82)),
       };
     }
 
-    const w = Math.min(windowWidth - APPLE_HEADER_METRICS.horizontalPadding * 2, 420);
-    const maxViewportHeight = Math.max(280, windowHeight - safeInsets.top - 220);
-    const h = Math.min(Math.round(w * 1.18), maxViewportHeight);
-    const spacing = w + 24;
+    const maxSquareW = Math.min(windowWidth - 48, 356);
+    const maxViewportSquare = Math.max(236, windowHeight - safeInsets.top - 290);
+    const squareSize = Math.min(maxSquareW, maxViewportSquare);
+    const footerH = 64;
+    const spacing = squareSize + 22;
     return {
-      cardWidth: w,
-      cardHeight: h,
+      cardWidth: squareSize,
+      cardHeight: squareSize + footerH + 10,
       cardSpacing: spacing,
       dragUnitPx: Math.round(spacing * 0.75),
     };
@@ -95,8 +99,9 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
   const numTracks = tracks.length;
 
   const initialIndex = useMemo(() => {
-    if (!currentTrack?.videoId || numTracks === 0) return 0;
-    const found = tracks.findIndex((t) => t.videoId === currentTrack.videoId);
+    const initialPlaying = useAudioStore.getState().currentTrack;
+    if (!initialPlaying?.videoId || numTracks === 0) return 0;
+    const found = tracks.findIndex((t) => t.videoId === initialPlaying.videoId);
     return found !== -1 ? found : 0;
   }, []);
 
@@ -112,6 +117,22 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
 
   const settledIndexRef = useRef(initialIndex);
   const lastSelfSelectedIdRef = useRef<string | null>(null);
+  const audioSwitchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tracksRef = useRef(tracks);
+  tracksRef.current = tracks;
+
+  const cancelPendingAudioSwitch = useCallback(() => {
+    if (audioSwitchTimerRef.current) {
+      clearTimeout(audioSwitchTimerRef.current);
+      audioSwitchTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cancelPendingAudioSwitch();
+    };
+  }, [cancelPendingAudioSwitch]);
 
   const handleSettle = useCallback(
     (targetVirtualInt: number) => {
@@ -146,18 +167,23 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
         }
       }
 
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
       onActiveCardChange?.(targetTrack);
-      const latestState = useAudioStore.getState();
-      const isAlreadyPlayingThis =
-        latestState.currentTrack?.videoId === targetTrack.videoId &&
-        latestState.isPlaying;
-      if (!isAlreadyPlayingThis) {
-        onTrackSelect?.(targetTrack);
-      }
+
+      // Debounce audio load/play so rapid multi-card flicks never hammer TrackPlayer or InnerTube
+      cancelPendingAudioSwitch();
+      const targetId = targetTrack.videoId;
+      audioSwitchTimerRef.current = setTimeout(() => {
+        audioSwitchTimerRef.current = null;
+        const latestState = useAudioStore.getState();
+        const isAlreadyPlayingThis =
+          latestState.currentTrack?.videoId === targetId && latestState.isPlaying;
+        if (!isAlreadyPlayingThis) {
+          onTrackSelect?.(targetTrack);
+        }
+      }, SWIPE_AUDIO_SETTLE_DELAY_MS);
     },
-    [numTracks, tracks, onTrackSelect, onActiveCardChange, onLoadMore]
+    [numTracks, tracks, onTrackSelect, onActiveCardChange, onLoadMore, cancelPendingAudioSwitch]
   );
 
   const handleSettleRef = useRef(handleSettle);
@@ -167,35 +193,50 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
     handleSettleRef.current(targetInt);
   }, []);
 
+  const onBeginDragJS = useCallback(() => {
+    cancelPendingAudioSwitch();
+  }, [cancelPendingAudioSwitch]);
+
   useEffect(() => {
     if (numTracks > 0 && settledIndexRef.current >= numTracks - PREFETCH_AHEAD_THRESHOLD && onLoadMore) {
       onLoadMore();
     }
   }, [numTracks, onLoadMore]);
 
+  // Follow external track changes cleanly without subscribing whole component to currentTrack renders
   useEffect(() => {
-    if (!currentTrack?.videoId || numTracks === 0) return;
-    if (lastSelfSelectedIdRef.current === currentTrack.videoId) {
-      lastSelfSelectedIdRef.current = null;
-      return;
-    }
-    const found = tracks.findIndex((t) => t.videoId === currentTrack.videoId);
-    if (found !== -1 && found !== settledIndexRef.current) {
-      settledIndexRef.current = found;
-      setSettledIndex(found);
-      virtualIndex.value = withSpring(found, CAROUSEL_SPRING);
-    }
-  }, [currentTrack?.videoId, numTracks, tracks, virtualIndex]);
+    let prevVid = useAudioStore.getState().currentTrack?.videoId || null;
+    const unsub = useAudioStore.subscribe((state) => {
+      const nextVid = state.currentTrack?.videoId || null;
+      if (!nextVid || nextVid === prevVid) return;
+      prevVid = nextVid;
+
+      if (lastSelfSelectedIdRef.current === nextVid) {
+        lastSelfSelectedIdRef.current = null;
+        return;
+      }
+      const list = tracksRef.current;
+      const found = list.findIndex((t) => t.videoId === nextVid);
+      if (found !== -1 && found !== settledIndexRef.current) {
+        settledIndexRef.current = found;
+        setSettledIndex(found);
+        virtualIndex.value = withSpring(found, CAROUSEL_SPRING);
+      }
+    });
+    return unsub;
+  }, [virtualIndex]);
 
   const panGesture = useMemo(() => {
     return Gesture.Pan()
-      .activeOffsetX([-6, 6])
-      .failOffsetY([-24, 24])
+      .maxPointers(1)
+      .activeOffsetX([-5, 5])
+      .failOffsetY([-42, 42])
       .onBegin(() => {
         'worklet';
         didSettleInEnd.value = false;
         cancelAnimation(virtualIndex);
         dragStartVirtual.value = virtualIndex.value;
+        runOnJS(onBeginDragJS)();
       })
       .onUpdate((e) => {
         'worklet';
@@ -219,15 +260,16 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
         }
 
         const startInt = clampIndex(Math.round(dragStartVirtual.value), numTracks);
-        const rawProjected = virtualIndex.value - (e.velocityX / dragUnitPx) * 0.12;
-        const maxDelta = isLandscapeSV.value > 0.5 ? 3 : 2;
+        const velocityFactor = isLandscapeSV.value > 0.5 ? 0.16 : 0.12;
+        const rawProjected = virtualIndex.value - (e.velocityX / dragUnitPx) * velocityFactor;
+        const maxDelta = isLandscapeSV.value > 0.5 ? 4 : 2;
         const delta = Math.max(-maxDelta, Math.min(maxDelta, Math.round(rawProjected - startInt)));
         let targetInt = clampIndex(startInt + delta, numTracks);
 
         if (targetInt === startInt) {
-          if (e.translationX < -18 || e.velocityX < -150) {
+          if (e.translationX < -16 || e.velocityX < -140) {
             targetInt = clampIndex(startInt + 1, numTracks);
-          } else if (e.translationX > 18 || e.velocityX > 150) {
+          } else if (e.translationX > 16 || e.velocityX > 140) {
             targetInt = clampIndex(startInt - 1, numTracks);
           }
         }
@@ -246,7 +288,16 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
           runOnJS(onSettleFromWorklet)(fallbackInt);
         }
       });
-  }, [numTracks, dragUnitPx, onSettleFromWorklet, virtualIndex, dragStartVirtual, didSettleInEnd, isLandscapeSV]);
+  }, [
+    numTracks,
+    dragUnitPx,
+    onSettleFromWorklet,
+    onBeginDragJS,
+    virtualIndex,
+    dragStartVirtual,
+    didSettleInEnd,
+    isLandscapeSV,
+  ]);
 
   const handleCardTap = useCallback(
     (targetVirtualPos: number) => {
@@ -257,21 +308,23 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
       const tappedTrack = tracks[clampedIdx];
       if (!tappedTrack) return;
 
+      cancelPendingAudioSwitch();
+
       if (isCenter) {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-        if (currentTrack?.videoId !== tappedTrack.videoId) {
-          playTrack(tappedTrack, tracks, clampedIdx, 'Dashboard');
-        } else if (!useAudioStore.getState().isPlaying) {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+        const audioState = useAudioStore.getState();
+        if (audioState.currentTrack?.videoId !== tappedTrack.videoId || !audioState.isPlaying) {
+          lastSelfSelectedIdRef.current = tappedTrack.videoId || null;
           playTrack(tappedTrack, tracks, clampedIdx, 'Dashboard');
         }
         setPlayerModalVisible(true);
       } else {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
         virtualIndex.value = withSpring(clampedIdx, CAROUSEL_SPRING);
         handleSettle(clampedIdx);
       }
     },
-    [currentTrack?.videoId, handleSettle, numTracks, playTrack, setPlayerModalVisible, tracks, virtualIndex]
+    [cancelPendingAudioSwitch, handleSettle, numTracks, playTrack, setPlayerModalVisible, tracks, virtualIndex]
   );
 
   const pooledCards = useMemo(() => {
@@ -327,7 +380,6 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
               cardHeight={cardHeight}
               cardSpacing={cardSpacing}
               screenWidth={windowWidth}
-              isPlayingThisTrack={false}
               onPress={handleCardTap}
             />
           ))}

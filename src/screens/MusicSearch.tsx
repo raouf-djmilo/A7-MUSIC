@@ -43,6 +43,7 @@ import {
   getUniversalArtistAvatar,
 } from '../utils/artworkHelper';
 import { addToSearchHistory, cleanSearchHistory } from '../features/music/engines/searchHistory.engine';
+import { learnFromSignal } from '../services/recommendation/tasteLearningEngine';
 import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
 import { LiquidTabHeader } from '../components/LiquidTabHeader';
 import { useDockScrollTracker } from '../utils/scrollDockTracker';
@@ -455,6 +456,15 @@ export const MusicSearch = ({ route }: any) => {
       const tracks = unified.tracks || [];
       const albumsList = unified.albums || (await searchYouTubePlaylists(searchTerm).catch(() => [] as ArtistAlbumItem[]));
       const accountsList = unified.accounts || (unified.artist ? [unified.artist] : []);
+
+      learnFromSignal(
+        useAudioStore.getState().activeUserId,
+        {
+          searchQuery: searchTerm,
+          artistName: unified.artist?.name || accountsList[0]?.name,
+        },
+        'search'
+      ).catch(() => {});
 
       if (tracks.length > 0 || accountsList.length > 0 || albumsList.length > 0) {
         const formatted = tracks.map((item) => ({

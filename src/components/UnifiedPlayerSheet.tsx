@@ -65,13 +65,13 @@ import { PlayerArtworkStage } from '../features/player/components/PlayerArtworkS
 import { AppleTimelineScrubber } from '../features/player/components/AppleTimelineScrubber';
 import { AppleVolumeSlider } from '../features/player/components/AppleVolumeSlider';
 import { MediaModeLiquidSwitch } from '../features/player/components/MediaModeLiquidSwitch';
-import { AudioRouteSheet } from '../features/player/components/AudioRouteAndQueueModals';
 import { QueueHistoryInlinePanel } from '../features/player/components/QueueHistoryInlinePanel';
 import { FullscreenVideoModal } from '../features/player/components/FullscreenVideoModal';
 import {
   AudioRouteInfo,
   getCurrentAudioRouteAsync,
-  getNativeRoutePickerView,
+  isNativeSystemAudioAvailable,
+  presentNativeRoutePickerAsync,
   subscribeAudioRouteChange,
 } from '../services/systemAudioService';
 import { InPlaceFullscreenHud } from '../features/player/components/InPlaceFullscreenHud';
@@ -653,9 +653,8 @@ export const UnifiedPlayerSheet: React.FC = React.memo(() => {
     });
   }, [isCompactDockActive]);
 
-  // ── Player Action Menu, Audio Route & In-Place History/Queue Morph State ──
+  // ── Player Action Menu & In-Place History/Queue Morph State ──
   const [trackMenuVisible, setTrackMenuVisible] = useState(false);
-  const [audioRouteSheetVisible, setAudioRouteSheetVisible] = useState(false);
   const [queueExpanded, setQueueExpanded] = useState(false);
   const queueMorph = useSharedValue(0);
   const [audioRouteInfo, setAudioRouteInfo] = useState<AudioRouteInfo>({
@@ -706,19 +705,15 @@ export const UnifiedPlayerSheet: React.FC = React.memo(() => {
     return unsubscribe;
   }, []);
 
-  const NativeRoutePickerView = getNativeRoutePickerView();
-
   const isTrackMenuOpenSV = useSharedValue(false);
   useEffect(() => {
     if (!isPlayerModalVisible) {
       if (trackMenuVisible) setTrackMenuVisible(false);
-      if (audioRouteSheetVisible) setAudioRouteSheetVisible(false);
       if (queueExpanded) setQueueExpanded(false);
     }
-    isTrackMenuOpenSV.value = trackMenuVisible || audioRouteSheetVisible;
+    isTrackMenuOpenSV.value = trackMenuVisible;
   }, [
     trackMenuVisible,
-    audioRouteSheetVisible,
     queueExpanded,
     isPlayerModalVisible,
     isTrackMenuOpenSV,
@@ -1452,6 +1447,9 @@ return (
                     <View style={styles.miniInfo}>
                       <MarqueeText
                         text={currentTrack.title || 'Track Title'}
+                        isDark={isDark}
+                        fadePx={16}
+                        gapPx={48}
                         style={[styles.miniTitle, { color: isDark ? '#FFFFFF' : theme.textPrimary }]}
                         speedPxPerSec={26}
                         pauseStartMs={1600}
@@ -1956,9 +1954,19 @@ return (
 
                         <TouchableOpacity
                           activeOpacity={0.75}
-                          onPress={() => {
+                          onPress={async () => {
                             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
-                            setAudioRouteSheetVisible(true);
+                            if (isNativeSystemAudioAvailable()) {
+                              const opened = await presentNativeRoutePickerAsync();
+                              if (opened) return;
+                            }
+                            ToastManager.show({
+                              title: isAr ? 'مخرج الصوت الحالي' : 'Audio Output',
+                              subtitle: isAr
+                                ? `${audioRouteInfo.portName} • يتطلب تثبيت نسخة .ipa المحدّثة لعرض قائمة AirPlay والبلوتوث`
+                                : `${audioRouteInfo.portName} • Install updated .ipa build for AirPlay & Bluetooth picker`,
+                              icon: 'radio-outline',
+                            });
                           }}
                           hitSlop={{ top: 10, bottom: 10, left: 16, right: 16 }}
                           style={styles.footerRouteCenterBtn}
@@ -1979,13 +1987,6 @@ return (
                           <Text style={styles.footerRouteLabel} numberOfLines={1}>
                             {audioRouteInfo.portName}
                           </Text>
-
-                          {NativeRoutePickerView ? (
-                            <NativeRoutePickerView
-                              style={StyleSheet.absoluteFill}
-                              prioritizesVideoDevices={false}
-                            />
-                          ) : null}
                         </TouchableOpacity>
 
                         <View style={[styles.footerSideSlot, styles.footerRightAlign]}>
@@ -2054,16 +2055,6 @@ return (
               onToggleLike={() => toggleLike(currentTrack)}
               onDownloadPress={handleDownloadPress}
               onShare={handleShare}
-            />
-
-            <AudioRouteSheet
-              visible={audioRouteSheetVisible && isPlayerModalVisible && !isVideoFullscreen}
-              onClose={() => setAudioRouteSheetVisible(false)}
-              currentTrack={currentTrack}
-              heroArtworkSources={heroArtworkSources}
-              routeInfo={audioRouteInfo}
-              bottomInset={insets.bottom}
-              isAr={isAr}
             />
 
             {/* In-Place Fullscreen Video HUD rendered at root stacking context above YoutubeAudioEngine */}

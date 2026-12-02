@@ -18,9 +18,10 @@ export const MusicScreen = () => {
   const { setActiveUserId, fetchInitialLikes } = useAudioStore();
 
   useEffect(() => {
-    if (user?.id) {
-      setActiveUserId(user.id);
-      fetchInitialLikes(user.id);
+    const uid = user?.id || null;
+    setActiveUserId(uid);
+    if (uid) {
+      fetchInitialLikes(uid);
     }
   }, [user?.id, setActiveUserId, fetchInitialLikes]);
 

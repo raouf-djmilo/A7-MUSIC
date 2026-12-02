@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import {
   FlatList,
   Platform,
@@ -10,27 +10,20 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import Animated, {
-  runOnJS,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
-import { useAudioStore, Track } from '../../../store/useAudioStore';
+import { useAudioStore } from '../../../store/useAudioStore';
 import { cleanArtistName } from '../../../services/youtubeMusicService';
 import { getUniversalStudioArtworkSource } from '../../../utils/artworkHelper';
-import {
-  AudioRouteInfo,
-  isNativeSystemAudioAvailable,
-  presentNativeRoutePickerAsync,
-} from '../../../services/systemAudioService';
 
 const SHEET_SPRING = {
   stiffness: 420,
@@ -53,296 +46,6 @@ const supportsNativeGlass = (): boolean => {
   }
   return nativeGlassCache;
 };
-
-const routeIconForKind = (kind: AudioRouteInfo['kind']): keyof typeof Ionicons.glyphMap => {
-  switch (kind) {
-    case 'bluetooth':
-      return 'bluetooth';
-    case 'airplay':
-      return 'radio-outline';
-    case 'headphones':
-      return 'headset-outline';
-    case 'car':
-      return 'car-outline';
-    case 'speaker':
-    default:
-      return 'phone-portrait-outline';
-  }
-};
-
-interface AudioRouteSheetProps {
-  visible: boolean;
-  onClose: () => void;
-  currentTrack: Track;
-  heroArtworkSources?: any;
-  routeInfo: AudioRouteInfo;
-  bottomInset: number;
-  isAr: boolean;
-}
-
-/**
- * Apple Music AirPlay / Audio Output & Embedded Device Volume Card (Images 3 & 4 style):
- * - Frosted Matte Liquid Glass rounded squircle card
- * - Track artwork & title header
- * - Active device pill with white interactive volume bar fill inside
- * - Native AVRoutePickerView trigger when compiled into iOS binary (.ipa)
- */
-export const AudioRouteSheet: React.FC<AudioRouteSheetProps> = React.memo(
-  ({
-    visible,
-    onClose,
-    currentTrack,
-    heroArtworkSources,
-    routeInfo,
-    bottomInset,
-    isAr,
-  }) => {
-    const { width: windowWidth, height: windowHeight } = useWindowDimensions();
-    const isLandscape = windowWidth > windowHeight;
-    const cardWidth = isLandscape
-      ? Math.min(windowWidth * 0.54, 420)
-      : Math.min(windowWidth - 36, 360);
-
-    const appVolume = useAudioStore((s) => s.appVolume);
-    const setAppVolume = useAudioStore((s) => s.setAppVolume);
-    const nativeReady = isNativeSystemAudioAvailable();
-
-    const [isRendered, setIsRendered] = useState(visible);
-    const [pillWidth, setPillWidth] = useState(cardWidth - 32);
-    const visualVol = useSharedValue(appVolume);
-    const isSliding = useSharedValue(0);
-    const scale = useSharedValue(0.94);
-    const opacity = useSharedValue(0);
-
-    useEffect(() => {
-      if (isSliding.value === 0) {
-        visualVol.value = appVolume;
-      }
-    }, [appVolume, isSliding, visualVol]);
-
-    useEffect(() => {
-      if (visible) {
-        setIsRendered(true);
-        scale.value = 0.94;
-        opacity.value = 0;
-        scale.value = withSpring(1, SHEET_SPRING);
-        opacity.value = withTiming(1, { duration: 170 });
-      } else if (isRendered) {
-        scale.value = withTiming(0.94, { duration: 150 });
-        opacity.value = withTiming(0, { duration: 150 }, (finished?: boolean) => {
-          if (finished) {
-            runOnJS(setIsRendered)(false);
-          }
-        });
-      }
-    }, [visible, isRendered, scale, opacity]);
-
-    const applyVol = useCallback(
-      (v: number) => {
-        setAppVolume(v);
-      },
-      [setAppVolume]
-    );
-
-    const pillPan = Gesture.Pan()
-      .minDistance(0)
-      .activeOffsetX([-2, 2])
-      .onBegin((e) => {
-        'worklet';
-        if (pillWidth <= 0) return;
-        isSliding.value = 1;
-        const ratio = Math.max(0, Math.min(1, e.x / pillWidth));
-        visualVol.value = ratio;
-        runOnJS(applyVol)(ratio);
-      })
-      .onUpdate((e) => {
-        'worklet';
-        if (pillWidth <= 0) return;
-        const ratio = Math.max(0, Math.min(1, e.x / pillWidth));
-        visualVol.value = ratio;
-        runOnJS(applyVol)(ratio);
-      })
-      .onEnd((e) => {
-        'worklet';
-        if (pillWidth <= 0) return;
-        const ratio = Math.max(0, Math.min(1, e.x / pillWidth));
-        visualVol.value = ratio;
-        runOnJS(applyVol)(ratio);
-      })
-      .onFinalize(() => {
-        'worklet';
-        isSliding.value = 0;
-      });
-
-    const cardAnimStyle = useAnimatedStyle(() => ({
-      opacity: opacity.value,
-      transform: [{ scale: scale.value }],
-    }));
-
-    const backdropAnimStyle = useAnimatedStyle(() => ({
-      opacity: opacity.value,
-    }));
-
-    const fillAnimStyle = useAnimatedStyle(() => ({
-      width: `${Math.round(visualVol.value * 100)}%`,
-    }));
-
-    if (!isRendered) return null;
-    const useNativeGlass = supportsNativeGlass();
-
-    return (
-      <View style={styles.overlayRoot} pointerEvents={visible ? 'box-none' : 'none'}>
-        <Animated.View style={[StyleSheet.absoluteFill, backdropAnimStyle]} pointerEvents="auto">
-          <Pressable style={styles.backdrop} onPress={onClose} />
-        </Animated.View>
-
-        <View
-          style={[
-            styles.anchorBottom,
-            { paddingBottom: Math.max(bottomInset + 14, 26) },
-          ]}
-          pointerEvents="box-none"
-        >
-          <Animated.View style={[styles.cardShadow, { width: cardWidth }, cardAnimStyle]}>
-            <View style={styles.glassShell}>
-              <BlurView
-                intensity={Platform.OS === 'ios' ? (useNativeGlass ? 46 : 74) : 44}
-                tint={Platform.OS === 'ios' ? 'systemThinMaterialDark' : 'dark'}
-                style={StyleSheet.absoluteFill}
-              />
-              {useNativeGlass ? (
-                <GlassView
-                  glassEffectStyle="regular"
-                  isInteractive={false}
-                  tintColor="rgba(26, 26, 30, 0.24)"
-                  colorScheme="dark"
-                  style={StyleSheet.absoluteFill}
-                />
-              ) : (
-                <View style={[StyleSheet.absoluteFill, styles.fallbackTint]} />
-              )}
-              <LinearGradient
-                colors={[
-                  'rgba(255, 255, 255, 0.10)',
-                  'rgba(255, 255, 255, 0.01)',
-                  'rgba(0, 0, 0, 0.10)',
-                ]}
-                locations={[0, 0.45, 1]}
-                start={{ x: 0.25, y: 0 }}
-                end={{ x: 0.75, y: 1 }}
-                style={StyleSheet.absoluteFill}
-                pointerEvents="none"
-              />
-
-              {/* ── Track Header matching Images 3 & 4 ── */}
-              <View
-                style={[
-                  styles.routeHeader,
-                  { flexDirection: isAr ? 'row-reverse' : 'row' },
-                ]}
-              >
-                <Image
-                  source={heroArtworkSources}
-                  style={styles.routeThumb}
-                  contentFit="cover"
-                  cachePolicy="memory-disk"
-                />
-                <View style={styles.routeHeaderMeta}>
-                  <Text
-                    style={[
-                      styles.routeTrackTitle,
-                      { textAlign: isAr ? 'right' : 'left' },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {currentTrack.title}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.routeTrackArtist,
-                      { textAlign: isAr ? 'right' : 'left' },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {cleanArtistName(currentTrack.artist)}
-                  </Text>
-                </View>
-                <Ionicons
-                  name="cellular"
-                  size={18}
-                  color="rgba(255, 255, 255, 0.70)"
-                />
-              </View>
-
-              {/* ── Active Output Device Pill with Integrated Volume Slider (Image 3 & 4 style) ── */}
-              <GestureDetector gesture={pillPan}>
-                <View
-                  style={styles.deviceVolumePill}
-                  onLayout={(e) => setPillWidth(e.nativeEvent.layout.width)}
-                >
-                  <Animated.View style={[styles.deviceVolumeFill, fillAnimStyle]} />
-
-                  <View
-                    style={[
-                      styles.devicePillContent,
-                      { flexDirection: isAr ? 'row-reverse' : 'row' },
-                    ]}
-                    pointerEvents="none"
-                  >
-                    <Ionicons
-                      name={routeIconForKind(routeInfo.kind)}
-                      size={19}
-                      color="#121318"
-                    />
-                    <Text style={styles.devicePillTitle} numberOfLines={1}>
-                      {routeInfo.portName}
-                    </Text>
-                    <View style={styles.checkBadge}>
-                      <Ionicons name="checkmark" size={14} color="#121318" />
-                    </View>
-                  </View>
-                </View>
-              </GestureDetector>
-
-              {/* ── Switch External Bluetooth / AirPlay Devices Action ── */}
-              {nativeReady ? (
-                <TouchableOpacity
-                  activeOpacity={0.78}
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                    onClose();
-                    presentNativeRoutePickerAsync().catch(() => {});
-                  }}
-                  style={styles.switchDeviceBtn}
-                >
-                  <Ionicons name="bluetooth" size={16} color="#FFFFFF" />
-                  <Text style={styles.switchDeviceText}>
-                    {isAr
-                      ? 'تبديل الجهاز المتصل / AirPlay'
-                      : 'Switch Speaker or Bluetooth Device'}
-                  </Text>
-                </TouchableOpacity>
-              ) : (
-                <View style={styles.otaNoticeBox}>
-                  <Ionicons
-                    name="information-circle-outline"
-                    size={16}
-                    color="rgba(255,255,255,0.72)"
-                  />
-                  <Text style={styles.otaNoticeText}>
-                    {isAr
-                      ? 'اسحب شريط الجهاز لضبط الصوت. عرض وتبديل أجهزة البلوتوث / AirPlay يتطلب بناء نسخة .ipa جديدة لتضمين وحدة الصوت المضافة.'
-                      : 'Drag the device pill to adjust volume. Live Bluetooth/AirPlay device switching requires a fresh .ipa build to include the native route module.'}
-                  </Text>
-                </View>
-              )}
-            </View>
-          </Animated.View>
-        </View>
-      </View>
-    );
-  }
-);
 
 interface PlayingQueueSheetProps {
   visible: boolean;
@@ -423,8 +126,20 @@ export const PlayingQueueSheet: React.FC<PlayingQueueSheetProps> = React.memo(
                   style={StyleSheet.absoluteFill}
                 />
               ) : (
-                <View style={[StyleSheet.absoluteFill, styles.fallbackTint]} />
+                <View style={[styles.absoluteFillTint, styles.fallbackTint]} />
               )}
+              <LinearGradient
+                colors={[
+                  'rgba(255, 255, 255, 0.10)',
+                  'rgba(255, 255, 255, 0.01)',
+                  'rgba(0, 0, 0, 0.10)',
+                ]}
+                locations={[0, 0.45, 1]}
+                start={{ x: 0.25, y: 0 }}
+                end={{ x: 0.75, y: 1 }}
+                style={StyleSheet.absoluteFill}
+                pointerEvents="none"
+              />
 
               <View
                 style={[
@@ -570,102 +285,11 @@ const styles = StyleSheet.create({
     padding: 18,
     gap: 14,
   },
+  absoluteFillTint: {
+    ...StyleSheet.absoluteFill,
+  },
   fallbackTint: {
     backgroundColor: 'rgba(24, 24, 28, 0.38)',
-  },
-  routeHeader: {
-    alignItems: 'center',
-    gap: 12,
-  },
-  routeThumb: {
-    width: 46,
-    height: 46,
-    borderRadius: 10,
-    backgroundColor: 'rgba(255, 255, 255, 0.10)',
-  },
-  routeHeaderMeta: {
-    flex: 1,
-    gap: 2,
-  },
-  routeTrackTitle: {
-    color: '#FFFFFF',
-    fontSize: 15,
-    fontWeight: '700',
-    letterSpacing: -0.2,
-  },
-  routeTrackArtist: {
-    color: 'rgba(255, 255, 255, 0.68)',
-    fontSize: 13,
-    fontWeight: '400',
-  },
-  deviceVolumePill: {
-    height: 54,
-    borderRadius: 27,
-    borderCurve: 'continuous',
-    backgroundColor: 'rgba(255, 255, 255, 0.20)',
-    overflow: 'hidden',
-    position: 'relative',
-    justifyContent: 'center',
-  },
-  deviceVolumeFill: {
-    position: 'absolute',
-    left: 0,
-    top: 0,
-    bottom: 0,
-    backgroundColor: 'rgba(255, 255, 255, 0.88)',
-  },
-  devicePillContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    gap: 10,
-  },
-  devicePillTitle: {
-    flex: 1,
-    color: '#121318',
-    fontSize: 15,
-    fontWeight: '600',
-    letterSpacing: -0.2,
-  },
-  checkBadge: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: 'rgba(18, 19, 24, 0.14)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  switchDeviceBtn: {
-    height: 42,
-    borderRadius: 21,
-    borderCurve: 'continuous',
-    backgroundColor: 'rgba(255, 255, 255, 0.14)',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255, 255, 255, 0.24)',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  switchDeviceText: {
-    color: '#FFFFFF',
-    fontSize: 13.5,
-    fontWeight: '600',
-  },
-  otaNoticeBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 16,
-    backgroundColor: 'rgba(255, 255, 255, 0.10)',
-  },
-  otaNoticeText: {
-    flex: 1,
-    color: 'rgba(255, 255, 255, 0.78)',
-    fontSize: 11.5,
-    lineHeight: 16,
   },
   queueHeader: {
     alignItems: 'center',

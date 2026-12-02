@@ -123,8 +123,9 @@ const highlights = customHighlightsRaw
   ? customHighlightsRaw.split('|').map((s) => s.trim()).filter(Boolean)
   : [
       commitTitle,
-      'تحديث مباشر فوري عبر GitHub Pages بدون إعادة تثبيت التطبيق',
-      'تحسينات في الأداء واستقرار تشغيل الموسيقى على iOS',
+      'تصميم Apple Music للرئيسية بسلاسة 120fps وفصل تام للـ Quick Picks',
+      '12 غلاف استوديو فريد لمختارات صُنع لك باللوغو الرسمي A7 Music',
+      'استرداد ذكي للأغلفة وخلفيات عالية الدقة لجميع القوائم والألبومات',
     ];
 
 const updateId = deterministicUuid(`${runtimeVersion}:${bundleHash}:${nowIso}`);

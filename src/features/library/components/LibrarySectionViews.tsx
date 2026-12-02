@@ -2,12 +2,14 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   FlatList,
+  Platform,
   RefreshControl,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -17,8 +19,10 @@ import { CachedArtwork } from '../../music/components/CachedArtwork';
 import { useDynamicOrientationMotion } from '../../../hooks/useDynamicOrientationMotion';
 import { useMiniPlayerBottomGap } from '../../../hooks/useMiniPlayerBottomGap';
 import { useDockScrollTracker } from '../../../utils/scrollDockTracker';
+import { getTrackAtmosphericTint } from '../../../services/atmosphericColorEngine';
 import {
   getUniversalArtistAvatar,
+  getUniversalStudioArtwork,
   getUniversalStudioArtworkSource,
 } from '../../../utils/artworkHelper';
 import {
@@ -39,6 +43,7 @@ import type {
 } from '../types/library.types';
 import { LibrarySubHeader } from './LibrarySubHeader';
 import { LibraryTrackRow } from './LibraryTrackRow';
+import { MixEditorialCover } from '../../home/components/MixEditorialCover';
 
 export interface LibrarySectionScreenProps {
   section: LibrarySectionRoute;
@@ -541,8 +546,107 @@ export const LibrarySectionScreen: React.FC<LibrarySectionScreenProps> = React.m
 
     const gridCols = isLandscape && (section === 'artists' || section === 'albums') ? 2 : 1;
 
+    const backdropTrack = useMemo(() => {
+      if (currentTrack?.videoId) return currentTrack;
+      if (section === 'songs' && filteredSongs[0]) return filteredSongs[0];
+      if (section === 'downloaded' && filteredDownloads[0]) {
+        const d = filteredDownloads[0];
+        return {
+          videoId: d.videoId,
+          title: d.title,
+          artist: d.artist,
+          thumbnail: d.artworkLocalUri || d.thumbnail || '',
+          duration: 0,
+        };
+      }
+      if (section === 'albums' && filteredAlbums[0]) {
+        const a = filteredAlbums[0];
+        return {
+          videoId: a.id,
+          title: a.title,
+          artist: a.artist,
+          thumbnail: a.cover || a.tracks?.[0]?.thumbnail || '',
+          duration: 0,
+        };
+      }
+      if (section === 'playlists' && filteredPlaylists[0]) {
+        const p = filteredPlaylists[0];
+        return {
+          videoId: p.id,
+          title: p.name,
+          artist: p.artist || '',
+          thumbnail: p.cover || p.tracks?.[0]?.thumbnail || '',
+          duration: 0,
+        };
+      }
+      if (section === 'artists' && filteredArtists[0]) {
+        const art = filteredArtists[0];
+        return {
+          videoId: art.id,
+          title: art.name,
+          artist: art.name,
+          thumbnail: art.avatar || art.tracks?.[0]?.thumbnail || '',
+          duration: 0,
+        };
+      }
+      return null;
+    }, [
+      currentTrack,
+      section,
+      filteredSongs,
+      filteredDownloads,
+      filteredAlbums,
+      filteredPlaylists,
+      filteredArtists,
+    ]);
+
+    const backdropTint = useMemo(
+      () => getTrackAtmosphericTint(backdropTrack, isDark),
+      [backdropTrack?.videoId, backdropTrack?.thumbnail, isDark]
+    );
+
+    const backdropCoverUri = useMemo(() => {
+      if (!backdropTrack?.thumbnail) return '';
+      return (
+        getUniversalStudioArtwork(
+          backdropTrack.thumbnail,
+          backdropTrack.title,
+          backdropTrack.artist,
+          backdropTrack.videoId
+        ) || backdropTrack.thumbnail
+      );
+    }, [backdropTrack]);
+
     return (
       <View style={[styles.container, { backgroundColor: palette.baseBg }]}>
+        {/* ── Fixed Cover-Derived Studio Backdrop across All List Screens ── */}
+        <View style={StyleSheet.absoluteFill} pointerEvents="none">
+          {backdropCoverUri ? (
+            <Image
+              source={{ uri: backdropCoverUri }}
+              style={[styles.listBackdropArt, { opacity: isDark ? 0.32 : 0.16 }]}
+              blurRadius={Platform.OS === 'ios' ? 48 : 32}
+              allowDownscaling={false}
+              contentFit="cover"
+            />
+          ) : null}
+          <LinearGradient
+            colors={[backdropTint.accentGlow, backdropTint.top, palette.baseBg]}
+            locations={[0, 0.34, 0.85]}
+            start={{ x: 0.25, y: 0 }}
+            end={{ x: 0.75, y: 1 }}
+            style={[StyleSheet.absoluteFill, { opacity: isDark ? 0.42 : 0.26 }]}
+          />
+          <LinearGradient
+            colors={
+              isDark
+                ? ['rgba(9, 11, 16, 0.36)', 'rgba(9, 11, 16, 0.72)', 'rgba(9, 11, 16, 0.92)']
+                : ['rgba(246, 248, 252, 0.56)', 'rgba(245, 246, 250, 0.84)', 'rgba(245, 246, 250, 0.96)']
+            }
+            locations={[0, 0.42, 1]}
+            style={StyleSheet.absoluteFill}
+          />
+        </View>
         <LibrarySubHeader
           title={headerTitle}
           subtitle={headerSubtitle}
@@ -668,24 +772,24 @@ export const LibrarySectionScreen: React.FC<LibrarySectionScreenProps> = React.m
                       style={[styles.collectionRow, { flexDirection: rowDirection }]}
                     >
                       <View style={[styles.squareThumbWrap, { borderColor: palette.hairline }]}>
-                        {coverUri ? (
+                        {item.coverSpec ? (
+                          <MixEditorialCover
+                            spec={item.coverSpec}
+                            fallbackUri={coverUri}
+                            size={50}
+                          />
+                        ) : (
                           <CachedArtwork
                             uri={coverUri}
+                            title={item.name}
+                            artist={item.artist}
+                            mediaType="track"
                             recyclingKey={`lib-pl-${item.id}`}
                             style={styles.squareThumb}
-                            borderRadius={10}
+                            borderRadius={7}
                             isDark={isDark}
                             fallbackIcon="musical-notes"
                           />
-                        ) : (
-                          <LinearGradient
-                            colors={['#38BDF8', '#0284C7']}
-                            start={{ x: 0, y: 0 }}
-                            end={{ x: 1, y: 1 }}
-                            style={[styles.squareThumb, styles.centerBox]}
-                          >
-                            <Ionicons name="musical-notes" size={22} color="#FFFFFF" />
-                          </LinearGradient>
                         )}
                       </View>
 
@@ -912,9 +1016,12 @@ export const LibrarySectionScreen: React.FC<LibrarySectionScreenProps> = React.m
                         <CachedArtwork
                           source={getUniversalStudioArtworkSource(item.cover, item.title, item.artist)}
                           uri={item.cover}
+                          title={item.title}
+                          artist={item.artist}
+                          mediaType="album"
                           recyclingKey={`lib-alb-${item.id}`}
                           style={styles.squareThumb}
-                          borderRadius={9}
+                          borderRadius={7}
                           isDark={isDark}
                           fallbackIcon="albums-outline"
                         />
@@ -1190,6 +1297,14 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
+  listBackdropArt: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: '62%',
+    transform: [{ scale: 1.3 }],
+  },
   listContent: {
     paddingTop: 6,
   },
@@ -1299,7 +1414,7 @@ const styles = StyleSheet.create({
   squareThumbWrap: {
     width: 50,
     height: 50,
-    borderRadius: 10,
+    borderRadius: 7,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },

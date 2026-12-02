@@ -9,6 +9,7 @@ import {
   ScrollView,
   Share,
   Modal,
+  Platform,
   Pressable,
 } from 'react-native';
 import { Image } from 'expo-image';
@@ -26,6 +27,7 @@ import {
   getUniversalStudioArtwork,
   STUDIO_IMAGE_PROPS,
 } from '../utils/artworkHelper';
+import { CachedArtwork } from '../features/music/components/CachedArtwork';
 import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
 import { RotationMotionContainer } from '../components/RotationMotionContainer';
 import { useDynamicOrientationMotion } from '../hooks/useDynamicOrientationMotion';
@@ -40,6 +42,8 @@ import { DownloadOptionsModal } from '../features/downloads/components/DownloadO
 import { useNetworkStore } from '../services/networkService';
 import { ToastManager } from '../components/InAppToast';
 import { CircularDownloadProgress } from '../components/CircularDownloadProgress';
+import { MixEditorialCover } from '../features/home/components/MixEditorialCover';
+import type { HomeMixCollection, MixCoverSpec } from '../services/recommendation/types';
 
 type CollectionKind = 'album' | 'single' | 'ep' | 'playlist' | 'mix';
 
@@ -124,9 +128,18 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
     albumTitle,
     artistName,
     cover,
+    coverSpec: paramCoverSpec,
+    mixKind: paramMixKind,
+    mixArtistName: paramMixArtistName,
     type: paramType,
     tracks: paramTracks,
   } = route.params || {};
+
+  const displayCoverSpec: MixCoverSpec | undefined = paramCoverSpec || album?.coverSpec;
+  const resolvedMixKind: HomeMixCollection['kind'] | undefined =
+    paramMixKind || album?.mixKind;
+  const resolvedMixArtist: string | undefined =
+    paramMixArtistName || album?.mixArtistName || displayCoverSpec?.artistName;
 
   const rawListId: string | undefined = listId || playlistId || albumId || id || album?.id;
   const initialTitle: string = albumTitle || album?.title || (isAr ? 'ألبوم' : 'Album');
@@ -344,6 +357,9 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
   );
 
   const typeLabel = useMemo(() => {
+    if (resolvedMixKind === 'artist_radio' || resolvedMixKind === 'genre_station') {
+      return isAr ? 'محطة راديو' : 'Radio Station';
+    }
     switch (collectionType) {
       case 'single':
         return isAr ? 'أغنية منفردة' : 'Single';
@@ -352,11 +368,11 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
       case 'playlist':
         return isAr ? 'قائمة تشغيل' : 'Playlist';
       case 'mix':
-        return isAr ? 'ميكس موسيقي' : 'Mix';
+        return isAr ? 'ميكس مخصّص لك' : 'Made For You';
       default:
         return isAr ? 'ألبوم' : 'Album';
     }
-  }, [collectionType, isAr]);
+  }, [collectionType, resolvedMixKind, isAr]);
 
   const totalMinutes = useMemo(() => {
     const ms =
@@ -376,12 +392,15 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
   );
 
   const canOpenArtistProfile = useMemo(() => {
+    if (resolvedMixArtist && !/^(various artists|artist|a7 music)$/i.test(resolvedMixArtist.trim())) {
+      return true;
+    }
     const clean = (displayArtist || '').trim();
     if (!clean) return false;
     if (/^\d+\s+(songs?|tracks?|أغنية|أغاني)$/i.test(clean)) return false;
     if (/^(various artists|artist|playlist|mixed for you|مختاراتك)$/i.test(clean)) return false;
     return collectionType === 'album' || collectionType === 'single' || collectionType === 'ep';
-  }, [displayArtist, collectionType]);
+  }, [resolvedMixArtist, displayArtist, collectionType]);
 
   const triggerToast = useCallback((msg: string) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -416,7 +435,9 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
       id: canonicalId,
       title: displayTitle,
       artist: displayArtist,
-      cover: studioCoverUri || displayCoverRaw,
+      cover: displayCoverSpec?.artistPortraitUri || studioCoverUri || displayCoverRaw,
+      coverSpec: displayCoverSpec,
+      mixKind: resolvedMixKind,
       year: displayYear || undefined,
       type: collectionType,
       tracks,
@@ -438,6 +459,8 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
     canonicalId,
     displayTitle,
     displayArtist,
+    displayCoverSpec,
+    resolvedMixKind,
     studioCoverUri,
     displayCoverRaw,
     displayYear,
@@ -465,10 +488,10 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
     if (!canOpenArtistProfile) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     navigation.navigate('ArtistDetail', {
-      artistName: displayArtist,
-      artistAvatar: studioCoverUri,
+      artistName: resolvedMixArtist || displayArtist,
+      artistAvatar: displayCoverSpec?.artistPortraitUri || studioCoverUri,
     });
-  }, [canOpenArtistProfile, navigation, displayArtist, studioCoverUri]);
+  }, [canOpenArtistProfile, navigation, resolvedMixArtist, displayArtist, displayCoverSpec?.artistPortraitUri, studioCoverUri]);
 
   const handlePlayTrack = useCallback(
     (idx: number) => {
@@ -486,7 +509,7 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
     return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
   };
 
-  // Sticky top bar opacity + elastic overscroll artwork stretch
+  // Keep cover scale locked 1.0 during scroll down so hero artwork never loses native crispness
   const stickyOpacity = scrollY.interpolate({
     inputRange: [170, 235],
     outputRange: [0, 1],
@@ -495,7 +518,7 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
 
   const heroScale = scrollY.interpolate({
     inputRange: [-140, 0, 120],
-    outputRange: [1.08, 1, 0.96],
+    outputRange: [1.05, 1, 1],
     extrapolate: 'clamp',
   });
 
@@ -545,19 +568,28 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
           },
         ]}
       >
-        {studioCoverUri ? (
-          <Image
-            source={heroArtSource}
-            style={styles.heroCoverImg}
-            {...STUDIO_IMAGE_PROPS}
+        {displayCoverSpec ? (
+          <MixEditorialCover
+            spec={displayCoverSpec}
+            fallbackUri={studioCoverUri}
+            size={heroCoverSize}
           />
         ) : (
-          <LinearGradient
-            colors={[atmosphericTint.accent, '#1E293B']}
-            style={[styles.heroCoverImg, styles.coverPlaceholder]}
-          >
-            <Ionicons name="musical-notes" size={isLandscape ? 48 : 64} color="#FFFFFF" />
-          </LinearGradient>
+          <CachedArtwork
+            source={heroArtSource}
+            uri={studioCoverUri}
+            title={displayTitle}
+            artist={displayArtist}
+            videoId={tracks[0]?.videoId}
+            mediaType={isCompactAlbumList ? 'album' : 'track'}
+            recyclingKey={`hero-detail-${canonicalId}`}
+            style={styles.heroCoverImg}
+            borderRadius={11}
+            isDark={isDark}
+            priority="high"
+            allowDownscaling={false}
+            fallbackIconSize={isLandscape ? 46 : 60}
+          />
         )}
       </Animated.View>
 
@@ -770,13 +802,20 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
 
                 {/* Show square track cover thumbnail for Playlists & Mixes (pure numbers for Albums like Apple Music) */}
                 {!isCompactAlbumList && (
-                  <Image
+                  <CachedArtwork
                     source={rowCoverSource}
+                    uri={rowCoverUri}
+                    title={tr.title}
+                    artist={tr.artist || displayArtist}
+                    videoId={tr.videoId}
+                    recyclingKey={`alb-row-${tr.videoId}`}
                     style={[
                       styles.trackCoverThumb,
                       { borderColor: uiColors.coverBorder },
                     ]}
-                    {...STUDIO_IMAGE_PROPS}
+                    borderRadius={6}
+                    isDark={isDark}
+                    fallbackIconSize={18}
                   />
                 )}
 
@@ -876,27 +915,70 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
 
   return (
     <View style={[styles.container, { backgroundColor: uiColors.baseBg }]}>
-      {/* ── Full-Screen Adaptive Cover-Tinted Backdrop ── */}
+      {/* ── Fixed Professional Cover-Reactive Backdrop (unaffected by scroll) ── */}
       <View style={StyleSheet.absoluteFill} pointerEvents="none">
-        {studioCoverUri ? (
-          <Image
-            source={heroArtSource}
-            style={[StyleSheet.absoluteFill, { opacity: isDark ? 0.95 : 0.72 }]}
-            blurRadius={96}
-            contentFit="cover"
+        {displayCoverSpec?.artistPortraitUri ? (
+          <>
+            <Image
+              source={{ uri: displayCoverSpec.artistPortraitUri }}
+              style={[
+                styles.backdropUpperStage,
+                { opacity: isDark ? 0.72 : 0.44 },
+              ]}
+              blurRadius={Platform.OS === 'ios' ? 46 : 30}
+              allowDownscaling={false}
+              contentFit="cover"
+            />
+            <LinearGradient
+              colors={displayCoverSpec.palette}
+              start={{ x: 0.1, y: 0 }}
+              end={{ x: 0.9, y: 1 }}
+              style={[StyleSheet.absoluteFill, { opacity: isDark ? 0.42 : 0.34 }]}
+            />
+          </>
+        ) : displayCoverSpec ? (
+          <LinearGradient
+            colors={[
+              displayCoverSpec.palette[0],
+              displayCoverSpec.accentBlob || displayCoverSpec.palette[1],
+              displayCoverSpec.palette[2],
+            ]}
+            start={{ x: 0.12, y: 0 }}
+            end={{ x: 0.88, y: 1 }}
+            style={[StyleSheet.absoluteFill, { opacity: isDark ? 0.72 : 0.76 }]}
           />
-        ) : null}
+        ) : (
+          <>
+            {studioCoverUri ? (
+              <Image
+                source={heroArtSource}
+                style={[
+                  styles.backdropUpperStage,
+                  { opacity: isDark ? 0.68 : 0.38 },
+                ]}
+                blurRadius={Platform.OS === 'ios' ? 46 : 30}
+                allowDownscaling={false}
+                contentFit="cover"
+              />
+            ) : null}
+
+            <LinearGradient
+              colors={[atmosphericTint.accentGlow, atmosphericTint.top, atmosphericTint.mid, atmosphericTint.bottom]}
+              locations={[0, 0.24, 0.58, 1]}
+              start={{ x: 0.2, y: 0 }}
+              end={{ x: 0.8, y: 1 }}
+              style={[StyleSheet.absoluteFill, { opacity: studioCoverUri ? (isDark ? 0.36 : 0.24) : 0.96 }]}
+            />
+          </>
+        )}
 
         <LinearGradient
-          colors={[atmosphericTint.top, atmosphericTint.mid, atmosphericTint.bottom]}
-          start={{ x: 0.2, y: 0 }}
-          end={{ x: 0.8, y: 1 }}
-          style={[StyleSheet.absoluteFill, { opacity: studioCoverUri ? (isDark ? 0.26 : 0.16) : 0.95 }]}
-        />
-
-        <LinearGradient
-          colors={[uiColors.scrimTop, uiColors.scrimMid, uiColors.scrimBottom]}
-          locations={[0, 0.45, 1]}
+          colors={
+            isDark
+              ? ['rgba(7, 9, 14, 0.18)', 'rgba(8, 10, 16, 0.56)', 'rgba(7, 9, 14, 0.88)']
+              : ['rgba(248, 250, 255, 0.36)', 'rgba(244, 246, 251, 0.78)', 'rgba(241, 245, 249, 0.95)']
+          }
+          locations={[0, 0.42, 1]}
           style={StyleSheet.absoluteFill}
         />
       </View>
@@ -1036,7 +1118,7 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
             scrollEventThrottle={16}
             onScroll={Animated.event(
               [{ nativeEvent: { contentOffset: { y: scrollY } } }],
-              { useNativeDriver: false, listener: onDockScroll }
+              { useNativeDriver: true, listener: onDockScroll }
             )}
             contentContainerStyle={{
               paddingTop: insets.top + 66,
@@ -1458,7 +1540,7 @@ const styles = StyleSheet.create({
     paddingBottom: 22,
   },
   coverShadowBox: {
-    borderRadius: 16,
+    borderRadius: 11,
     borderWidth: 1,
     overflow: 'hidden',
     shadowOffset: { width: 0, height: 14 },
@@ -1473,6 +1555,14 @@ const styles = StyleSheet.create({
   coverPlaceholder: {
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  backdropUpperStage: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: '76%',
+    transform: [{ scale: 1.35 }],
   },
   heroTitle: {
     fontSize: 23,
@@ -1574,7 +1664,7 @@ const styles = StyleSheet.create({
   trackCoverThumb: {
     width: 44,
     height: 44,
-    borderRadius: 7,
+    borderRadius: 6,
     borderWidth: StyleSheet.hairlineWidth,
     backgroundColor: 'rgba(128,128,128,0.18)',
   },
