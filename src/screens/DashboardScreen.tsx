@@ -161,23 +161,7 @@ export const DashboardScreen: React.FC = () => {
     const timer2 = setTimeout(() => {
       startTransition(() => setIsEditorialReady(true));
     }, 140);
-    const handleOpenAlbumsWindow = useCallback(() => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    setAlbumsWindowVisible(true);
-  }, []);
-
-  const albumsModalSeedArtists = useMemo(() => {
-    const set = new Set<string>();
-    (dashboardFeed?.albums || []).forEach((a) => {
-      if (a?.artist) set.add(a.artist);
-    });
-    tracks.slice(0, 6).forEach((t) => {
-      if (t?.artist) set.add(t.artist);
-    });
-    return Array.from(set);
-  }, [dashboardFeed?.albums, tracks]);
-
-  return () => {
+    return () => {
       clearTimeout(timer1);
       clearTimeout(timer2);
     };
