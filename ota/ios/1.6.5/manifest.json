@@ -1,13 +1,13 @@
 {
-  "id": "98b85046-c30d-4b65-8f65-aa4e54e3614c",
-  "createdAt": "2026-12-02T23:41:42.255Z",
+  "id": "fd02b13d-8b34-4c68-a0a3-6023883750e2",
+  "createdAt": "2026-12-02T23:46:24.519Z",
   "runtimeVersion": "1.6.5",
   "launchAsset": {
-    "hash": "pu8ir6YMpegStQQLhkDkEp00T5f1LucmeUlIf2nsPN4",
-    "key": "dbbc19fd936c631ad439addea12585cd",
+    "hash": "iXIaCXusZtbsDMSzLcd7szATu0ERuNzjan49wh4FSjk",
+    "key": "b38452122c7b22789770d83822083596",
     "contentType": "application/javascript",
     "fileExtension": ".bundle",
-    "url": "./_expo/static/js/ios/index-4e2e27abc7b71288b936b94762dc42e3.hbc"
+    "url": "./_expo/static/js/ios/index-07e8fdee57d0d90f455de1c06faddae8.hbc"
   },
   "assets": [
     {
@@ -382,20 +382,20 @@
       ]
     },
     "a7Update": {
-      "otaVersion": "1.6.5-ota.bbd2d7a",
+      "otaVersion": "1.6.5-ota.1707bd4",
       "appVersion": "1.6.5",
       "runtimeVersion": "1.6.5",
-      "commitSha": "bbd2d7a",
-      "title": "fix(home): remove duplicate hooks accidentally placed inside useEffect in DashboardScreen",
+      "commitSha": "1707bd4",
+      "title": "fix(home,player): eliminate setstate-in-render from setDeck updater and Reanimated native deps warnings",
       "highlights": [
-        "fix(home): remove duplicate hooks accidentally placed inside useEffect in DashboardScreen",
+        "fix(home,player): eliminate setstate-in-render from setDeck updater and Reanimated native deps warnings",
         "خلفيات تفاعلية بأسلوب Apple Music مستخلصة من ألوان الغلاف في الوضعين النهاري والليلي",
         "تفاعل كامل لشاشة مشغّل الموسيقى مع Light Mode وDark Mode بسلاسة وتباين عالٍ",
         "تحسين Albums For You بفتح قائمة 20 ألبوم عند الضغط مع تحديث ذكي عبر النقر على Quick Picks",
         "تثبيت استقرار الرئيسية وسحب الكاروسيل مع الحفاظ على حالة التشغيل والوضع العرضي"
       ],
-      "publishedAt": "2026-12-02T23:41:42.255Z",
-      "bundleSizeBytes": 7772253
+      "publishedAt": "2026-12-02T23:46:24.519Z",
+      "bundleSizeBytes": 7773135
     }
   }
 }
