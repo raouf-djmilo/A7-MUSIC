@@ -36,6 +36,8 @@ import {
   getUniversalArtistAvatar,
 } from '../utils/artworkHelper';
 import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
+import { AppleReactiveBackdrop } from '../components/AppleReactiveBackdrop';
+import type { ReactiveCoverPalette } from '../services/coverColorExtractor';
 import { useDockScrollTracker } from '../utils/scrollDockTracker';
 
 // ── Skeleton Shimmer Placeholder ──
@@ -381,36 +383,27 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
   const albumGridWidth =
     (width - modalHorizEdge * 2 - 14 * (albumGridCols - 1)) / albumGridCols;
   const solidBgColor = isDark ? '#0B0D13' : '#F2F4F8';
+  const [artistPalette, setArtistPalette] = useState<ReactiveCoverPalette | null>(null);
+  const reactiveBaseBg = artistPalette?.baseBg || solidBgColor;
 
   return (
-    <View style={[styles.container, { backgroundColor: solidBgColor }]}>
+    <View style={[styles.container, { backgroundColor: reactiveBaseBg }]}>
       <StatusBar barStyle="light-content" />
 
-      {/* ── Ambient Atmospheric Liquid Backdrop ── */}
-      {heroPortraitUri ? (
-        <View style={StyleSheet.absoluteFill} pointerEvents="none">
-          <Image
-            source={{ uri: heroPortraitUri }}
-            style={StyleSheet.absoluteFill}
-            contentFit="cover"
-            cachePolicy="memory-disk"
-          />
-          <BlurView
-            intensity={isDark ? 95 : 85}
-            tint={isDark ? 'dark' : 'light'}
-            style={StyleSheet.absoluteFill}
-          />
-          <LinearGradient
-            colors={
-              isDark
-                ? ['rgba(18, 22, 30, 0.38)', 'rgba(11, 13, 19, 0.88)', solidBgColor]
-                : ['rgba(110, 118, 128, 0.42)', 'rgba(242, 244, 248, 0.90)', solidBgColor]
-            }
-            locations={[0, 0.55, 1]}
-            style={StyleSheet.absoluteFill}
-          />
-        </View>
-      ) : null}
+      {/* ── Ambient Apple Music Dominant-Color Reactive Backdrop ── */}
+      <AppleReactiveBackdrop
+        variant="artist"
+        imageUri={heroPortraitUri}
+        fallbackTrack={{
+          videoId: resolvedName,
+          title: resolvedName,
+          artist: resolvedName,
+          thumbnail: heroPortraitUri,
+          duration: 0,
+        }}
+        isDark={isDark}
+        onPaletteChange={setArtistPalette}
+      />
 
       {/* ── Pinned Elastic Stretchy Hero Portrait Layer ── */}
       <Animated.View
@@ -443,13 +436,12 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
             'rgba(0,0,0,0.20)',
             'rgba(0,0,0,0.02)',
             'transparent',
-            isDark ? 'rgba(11, 13, 19, 0.14)' : 'rgba(242, 244, 248, 0.14)',
-            isDark ? 'rgba(11, 13, 19, 0.42)' : 'rgba(242, 244, 248, 0.42)',
-            isDark ? 'rgba(11, 13, 19, 0.78)' : 'rgba(242, 244, 248, 0.78)',
-            isDark ? 'rgba(11, 13, 19, 0.96)' : 'rgba(242, 244, 248, 0.96)',
-            solidBgColor,
+            isDark ? 'rgba(11, 13, 19, 0.20)' : 'rgba(14, 18, 28, 0.16)',
+            isDark ? 'rgba(11, 13, 19, 0.56)' : 'rgba(18, 24, 38, 0.34)',
+            isDark ? 'rgba(11, 13, 19, 0.90)' : reactiveBaseBg,
+            reactiveBaseBg,
           ]}
-          locations={[0, 0.14, 0.4, 0.56, 0.72, 0.85, 0.94, 1]}
+          locations={[0, 0.14, 0.4, 0.56, 0.72, 0.89, 1]}
           style={StyleSheet.absoluteFill}
         />
       </Animated.View>
@@ -476,14 +468,14 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
           {/* Transparent Spacer letting Pinned Portrait shine cleanly */}
           <View style={{ height: Math.max(80, heroHeight - 135) }} pointerEvents="none" />
 
-          {/* Soft Feather Behind Name & Action Controls into Solid Body Backdrop */}
+          {/* Soft Feather Behind Name & Action Controls into Reactive Body Backdrop */}
           <LinearGradient
             colors={[
               'transparent',
-              isDark ? 'rgba(11, 13, 19, 0.58)' : 'rgba(242, 244, 248, 0.58)',
-              solidBgColor,
+              isDark ? 'rgba(10, 12, 18, 0.54)' : 'rgba(15, 20, 32, 0.28)',
+              reactiveBaseBg,
             ]}
-            locations={[0, 0.52, 1]}
+            locations={[0, 0.48, 1]}
             style={styles.heroOverlayContent}
           >
             <View style={styles.artistNameRow}>
@@ -563,16 +555,28 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
             </View>
           </LinearGradient>
 
-          {/* Continuous Body Surface */}
+          {/* Continuous Body Surface melting seamlessly into AppleReactiveBackdrop */}
           <View
             style={[
               styles.bodySurface,
               {
-                backgroundColor: solidBgColor,
+                backgroundColor: 'transparent',
                 paddingHorizontal: isLandscape ? Math.max(insets.horizontalEdge - 16, 0) : 0,
               },
             ]}
           >
+            <LinearGradient
+              colors={[reactiveBaseBg, 'transparent']}
+              locations={[0, 1]}
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                right: 0,
+                height: 110,
+              }}
+              pointerEvents="none"
+            />
             {/* Top Songs > Section */}
             <View style={styles.sectionBlock}>
               <TouchableOpacity

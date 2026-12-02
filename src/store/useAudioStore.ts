@@ -29,6 +29,17 @@ const getScopedFollowedArtistsKey = (userId: string | null) =>
 
 const getScopedFollowedArtistIdsKey = (userId: string | null) =>
   userId ? `@a7_followed_artist_ids_v2_${userId}` : '@nouble_followed_artist_ids';
+
+const getScopedSessionKey = (userId: string | null) =>
+  userId ? `@a7_last_session_v1_${userId}` : '@a7_last_session_v1_guest';
+
+export interface LastListeningSession {
+  currentTrack: Track | null;
+  queue: Track[];
+  currentIndex: number;
+  currentContextName: string | null;
+  updatedAt: number;
+}
 import {
   beginTrackPlayerTransition,
   cleanArtistForLockScreen,
@@ -128,6 +139,8 @@ export interface AudioState {
   likedTrackIds: string[];
   preferredQuality: AudioQuality;
   history: Track[];
+  historyLoaded: boolean;
+  lastListeningSession: LastListeningSession | null;
   audioEngineAction?: AudioEngineAction | null;
 
   // Route navigation tracking & scroll-reactive dock state
@@ -177,6 +190,8 @@ export interface AudioState {
   fetchInitialLikes: (userId: string) => Promise<void>;
   ingestExternalLikedTracks: (tracks: Track[], expectedUserId?: string) => Promise<void>;
   loadHistory: () => Promise<void>;
+  hydrateStartupStorage: (userId?: string | null) => Promise<void>;
+  syncDashboardQueuePreservingPlayback: (nextQueue: Track[]) => void;
   clearHistory: () => void;
   getUserTopVibe: () => { vibeName: string; query: string };
   playTrack: (
@@ -225,6 +240,32 @@ let lastReportedPlaybackSec = 0;
 let isAudioLoadingMutex = false;
 let fallbackInProgressVideoId: string | null = null;
 let lastNativeErrorRecoveryKey: string | null = null;
+let historyLoadPromise: Promise<void> | null = null;
+let sessionPersistTimer: ReturnType<typeof setTimeout> | null = null;
+
+function persistLastListeningSession(
+  userId: string | null,
+  currentTrack: Track | null,
+  queue: Track[],
+  currentIndex: number,
+  currentContextName: string | null
+): void {
+  if (!currentTrack?.videoId) return;
+  const trimmedQueue = (queue || []).filter((t) => Boolean(t?.videoId)).slice(0, 25);
+  const payload: LastListeningSession = {
+    currentTrack,
+    queue: trimmedQueue.length > 0 ? trimmedQueue : [currentTrack],
+    currentIndex: Math.max(0, currentIndex),
+    currentContextName,
+    updatedAt: Date.now(),
+  };
+  useAudioStore.setState({ lastListeningSession: payload });
+  if (sessionPersistTimer) clearTimeout(sessionPersistTimer);
+  sessionPersistTimer = setTimeout(() => {
+    sessionPersistTimer = null;
+    AsyncStorage.setItem(getScopedSessionKey(userId), JSON.stringify(payload)).catch(() => {});
+  }, 250);
+}
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -361,6 +402,8 @@ export const useAudioStore = create<AudioState>((set, get) => ({
   preferredQuality: 'hd320',
   isOfflinePlayback: false,
   history: [],
+  historyLoaded: false,
+  lastListeningSession: null,
   currentRouteName: 'DashboardTab',
   setCurrentRouteName: (name: string) => set({ currentRouteName: name, isDockMinimized: false }),
   isDockMinimized: false,
@@ -607,17 +650,73 @@ export const useAudioStore = create<AudioState>((set, get) => ({
   setMiniPlayerSuppressed: (suppressed: boolean) => set({ isMiniPlayerSuppressed: suppressed }),
 
   loadHistory: async () => {
+    if (historyLoadPromise) return historyLoadPromise;
+    historyLoadPromise = (async () => {
+      try {
+        const raw = await AsyncStorage.getItem('@nouble_music_history');
+        const updates: Partial<AudioState> = { historyLoaded: true };
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            updates.history = parsed;
+          }
+        }
+        set(updates);
+      } catch (e) {
+        set({ historyLoaded: true });
+        if (__DEV__) console.warn('[AudioStore] Load history error:', e);
+      }
+    })();
+    return historyLoadPromise;
+  },
+
+  hydrateStartupStorage: async (userId) => {
+    await get().loadHistory();
+    const targetUid = userId !== undefined ? userId : get().activeUserId;
     try {
-      const raw = await AsyncStorage.getItem('@nouble_music_history');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          set({ history: parsed });
+      const sessionRaw = await AsyncStorage.getItem(getScopedSessionKey(targetUid));
+      if (sessionRaw) {
+        const parsedSession = JSON.parse(sessionRaw) as LastListeningSession;
+        if (parsedSession && (parsedSession.currentTrack?.videoId || parsedSession.queue?.length)) {
+          if (get().activeUserId === targetUid) {
+            set({ lastListeningSession: parsedSession });
+          }
         }
       }
-    } catch (e) {
-      console.warn('[AudioStore] Load history error:', e);
+    } catch {
+      // Non-fatal
     }
+  },
+
+  syncDashboardQueuePreservingPlayback: (nextQueue) => {
+    const state = get();
+    if (state.currentContextName !== 'Dashboard' || !Array.isArray(nextQueue) || nextQueue.length === 0) {
+      return;
+    }
+    const activeId = state.currentTrack?.videoId;
+    const calibratedIdx = activeId
+      ? nextQueue.findIndex((t) => t.videoId === activeId)
+      : state.currentIndex;
+
+    const currentIds = state.queue.map((t) => t.videoId).join(',');
+    const nextIds = nextQueue.map((t) => t.videoId).join(',');
+    if (currentIds === nextIds && (calibratedIdx < 0 || calibratedIdx === state.currentIndex)) {
+      return;
+    }
+
+    set({
+      queue: nextQueue,
+      currentQueue: nextQueue,
+      ...(calibratedIdx >= 0 ? { currentIndex: calibratedIdx } : {}),
+    });
+
+    persistLastListeningSession(
+      state.activeUserId,
+      state.currentTrack,
+      nextQueue,
+      calibratedIdx >= 0 ? calibratedIdx : state.currentIndex,
+      state.currentContextName
+    );
   },
 
   clearHistory: () => {
@@ -733,10 +832,11 @@ export const useAudioStore = create<AudioState>((set, get) => ({
     }
 
     try {
-      const [idsRaw, tracksRaw, artistsRaw] = await Promise.all([
+      const [idsRaw, tracksRaw, artistsRaw, sessionRaw] = await Promise.all([
         AsyncStorage.getItem(getScopedLikedIdsKey(userId)),
         AsyncStorage.getItem(getScopedLikedTracksKey(userId)),
         AsyncStorage.getItem(getScopedFollowedArtistsKey(userId)),
+        AsyncStorage.getItem(getScopedSessionKey(userId)),
       ]);
 
       const scopedIds: string[] = idsRaw ? JSON.parse(idsRaw) : [];
@@ -744,6 +844,9 @@ export const useAudioStore = create<AudioState>((set, get) => ({
       const scopedArtists: { id: string; name: string; avatar: string }[] = artistsRaw
         ? JSON.parse(artistsRaw)
         : [];
+      const scopedSession: LastListeningSession | null = sessionRaw
+        ? JSON.parse(sessionRaw)
+        : null;
 
       const dedupIds = Array.from(
         new Set([
@@ -759,9 +862,13 @@ export const useAudioStore = create<AudioState>((set, get) => ({
         followedArtistIds: Array.isArray(scopedArtists)
           ? scopedArtists.map((a) => a?.id).filter(Boolean)
           : [],
+        lastListeningSession:
+          scopedSession && (scopedSession.currentTrack?.videoId || scopedSession.queue?.length)
+            ? scopedSession
+            : get().lastListeningSession,
       });
     } catch (e) {
-      console.warn('[AudioStore] Scope switch error:', e);
+      if (__DEV__) console.warn('[AudioStore] Scope switch error:', e);
     }
   },
 
@@ -1176,6 +1283,13 @@ export const useAudioStore = create<AudioState>((set, get) => ({
         const updatedHistory = [finalTrack, ...currentHistory.filter(t => t.videoId !== finalTrack.videoId)].slice(0, 30);
         set({ history: updatedHistory });
         AsyncStorage.setItem('@nouble_music_history', JSON.stringify(updatedHistory)).catch(() => { });
+        persistLastListeningSession(
+          finalUserId,
+          finalTrack,
+          calibratedQueue,
+          calibratedIndex,
+          resolvedContextName
+        );
         musicDnaService.recordListeningSignal(finalTrack, 'play').catch(() => { });
         prefetchUpcomingQueueTrack(calibratedQueue, calibratedIndex, get().preferredQuality);
 

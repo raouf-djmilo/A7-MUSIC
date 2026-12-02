@@ -16,6 +16,7 @@ export interface PlayerArtworkStageProps {
   artworkUri?: string | null;
   artworkSource?: any;
   isPlaying: boolean;
+  isDark?: boolean;
   /** Apple Music paused shrink factor (default 0.86) */
   pausedScale?: number;
   size?: number;
@@ -31,19 +32,25 @@ export const PlayerArtworkStage: React.FC<PlayerArtworkStageProps> = ({
   artworkUri,
   artworkSource,
   isPlaying,
+  isDark = true,
   pausedScale = 0.86,
   size,
 }) => {
   const actualSize = size || DEFAULT_ARTWORK_SIZE;
+  const activeOpacity = isDark ? 0.44 : 0.24;
+  const idleOpacity = isDark ? 0.16 : 0.10;
   const scale = useSharedValue(isPlaying ? 1 : pausedScale);
-  const shadowOpacity = useSharedValue(isPlaying ? 0.44 : 0.16);
+  const shadowOpacity = useSharedValue(isPlaying ? activeOpacity : idleOpacity);
   const shadowRadius = useSharedValue(isPlaying ? 28 : 14);
 
   useEffect(() => {
     scale.value = withSpring(isPlaying ? 1 : pausedScale, ARTWORK_SPRING);
-    shadowOpacity.value = withSpring(isPlaying ? 0.44 : 0.16, ARTWORK_SPRING);
+    shadowOpacity.value = withSpring(
+      isPlaying ? activeOpacity : idleOpacity,
+      ARTWORK_SPRING
+    );
     shadowRadius.value = withSpring(isPlaying ? 28 : 14, ARTWORK_SPRING);
-  }, [isPlaying, pausedScale, scale, shadowOpacity, shadowRadius]);
+  }, [isPlaying, pausedScale, activeOpacity, idleOpacity, scale, shadowOpacity, shadowRadius]);
 
   const animatedContainerStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
@@ -66,7 +73,7 @@ export const PlayerArtworkStage: React.FC<PlayerArtworkStageProps> = ({
             source={artworkSource}
             style={styles.artworkImage}
             borderRadius={14}
-            isDark={true}
+            isDark={isDark}
             priority="high"
           />
         </View>

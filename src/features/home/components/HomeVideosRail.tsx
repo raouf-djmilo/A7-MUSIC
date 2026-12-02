@@ -66,6 +66,8 @@ export const HomeVideosRail: React.FC<HomeVideosRailProps> = memo(
                 videoId={item.videoId}
                 style={styles.videoImage}
                 borderRadius={10}
+                priority="normal"
+                allowDownscaling
                 recyclingKey={`vid-${item.videoId}`}
               />
 

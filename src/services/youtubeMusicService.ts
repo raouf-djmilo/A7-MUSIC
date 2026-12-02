@@ -683,7 +683,7 @@ export async function searchYouTubeMusicWithArtist(query: string): Promise<Searc
     clearTimeout(timeoutId);
 
     if (!response.ok) {
-      console.warn('[YouTubeService] HTTP error:', response.status);
+      if (__DEV__) console.warn('[YouTubeService] HTTP error:', response.status);
       return { artist: ytMusicArtistMatch || null, tracks: [] };
     }
 
@@ -846,7 +846,9 @@ export async function searchYouTubeMusicWithArtist(query: string): Promise<Searc
     return result;
   } catch (error: any) {
     clearTimeout(timeoutId);
-    console.warn('[YouTubeService] Search failed:', error?.message || error);
+    if (__DEV__ && error?.name !== 'AbortError') {
+      console.warn('[YouTubeService] Search failed:', error?.message || error);
+    }
     return { artist: null, tracks: [] };
   }
 }
@@ -1638,7 +1640,7 @@ export async function fetchPlaylistOrAlbumDetails(
         extractYTMTracks(data.contents);
       }
     } catch (err) {
-      console.warn('[youtubeMusicService] Error in YTM browse:', err);
+      if (__DEV__) console.warn('[youtubeMusicService] Error in YTM browse:', err);
     }
 
     // 2. Second attempt: If 0 tracks, query standard YouTube browse (for user/channel playlists VLPL...)
@@ -2606,7 +2608,7 @@ export async function fetchYouTubeUpNextRadio(
     walk(data);
     return tracks;
   } catch (err) {
-    console.warn('[YouTubeMusicService] fetchYouTubeUpNextRadio non-fatal:', err);
+    if (__DEV__) console.warn('[YouTubeMusicService] fetchYouTubeUpNextRadio non-fatal:', err);
     return [];
   }
 }

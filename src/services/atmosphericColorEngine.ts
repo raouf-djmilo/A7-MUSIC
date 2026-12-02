@@ -8,6 +8,11 @@
  */
 
 import { Track } from '../store/useAudioStore';
+import {
+  buildReactivePaletteFromRawColors,
+  hexToRgb,
+  type ReactiveCoverPalette,
+} from './coverColorExtractor';
 
 export interface AtmosphericPalette {
   baseHue: number;
@@ -67,7 +72,7 @@ function getContrastColor(hexColor: string): '#000000' | '#FFFFFF' {
  * to produce electric, high-voltage ("فاقعين") vibrant accent colors and atmospheric palettes.
  */
 export function getTrackAtmosphericTint(
-  track?: Track | null,
+  track?: Partial<Track> | null,
   isDark: boolean = true
 ): AtmosphericPalette {
   if (!track) {
@@ -227,4 +232,30 @@ export function getTrackAtmosphericTint(
 
   paletteCache.set(cacheKey, palette);
   return palette;
+}
+
+/**
+ * Builds an instant 0ms Apple Music style multi-tone fallback palette while async
+ * pixel extraction from the cover artwork finishes in the background.
+ */
+export function buildFallbackReactivePalette(
+  track?: Partial<Track> | null,
+  isDark: boolean = true
+): ReactiveCoverPalette {
+  const tint = getTrackAtmosphericTint(track, isDark);
+  const domRgb = hexToRgb(hslToHex(tint.baseHue, 70, 48)) || { r: 99, g: 102, b: 241 };
+  const secRgb = hexToRgb(hslToHex(tint.accentHue, 66, 44)) || { r: 168, g: 85, b: 247 };
+  const accRgb =
+    hexToRgb(hslToHex((tint.baseHue + 34) % 360, 78, 56)) || domRgb;
+  const seedKey = `fallback_${track?.videoId || track?.title || 'default'}`;
+
+  return buildReactivePaletteFromRawColors(
+    seedKey,
+    {
+      dominant: domRgb,
+      secondary: secRgb,
+      accent: accRgb,
+    },
+    isDark
+  );
 }

@@ -21,13 +21,14 @@ import { useTheme } from '../theme/ThemeContext';
 import { useAudioStore, Track } from '../store/useAudioStore';
 import { useLanguageStore } from '../store/useLanguageStore';
 import { fetchPlaylistOrAlbumDetails, PlaylistAlbumDetails } from '../services/youtubeMusicService';
-import { getTrackAtmosphericTint } from '../services/atmosphericColorEngine';
+import type { ReactiveCoverPalette } from '../services/coverColorExtractor';
 import {
   getUniversalStudioArtworkSource,
   getUniversalStudioArtwork,
   STUDIO_IMAGE_PROPS,
 } from '../utils/artworkHelper';
 import { CachedArtwork } from '../features/music/components/CachedArtwork';
+import { AppleReactiveBackdrop } from '../components/AppleReactiveBackdrop';
 import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
 import { RotationMotionContainer } from '../components/RotationMotionContainer';
 import { useDynamicOrientationMotion } from '../hooks/useDynamicOrientationMotion';
@@ -297,63 +298,44 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
   }, [savedCollections, canonicalId, collectionType, displayTitle, displayArtist]);
 
   // Adaptive color backdrop derived from album identity + full-bleed cover blur with strict WCAG contrast scrims
-  const atmosphericTint = useMemo(
-    () =>
-      getTrackAtmosphericTint(
-        {
-          videoId: canonicalId,
-          title: displayTitle,
-          artist: displayArtist,
-          thumbnail: studioCoverUri,
-          duration: 0,
-        },
-        isDark
-      ),
-    [canonicalId, displayTitle, displayArtist, studioCoverUri, isDark]
-  );
+  const [backdropPalette, setBackdropPalette] = useState<ReactiveCoverPalette | null>(null);
 
   const uiColors = useMemo(
     () =>
       isDark
         ? {
-            baseBg: '#0B0D12',
-            scrimTop: 'rgba(10, 12, 16, 0.44)',
-            scrimMid: 'rgba(10, 11, 15, 0.56)',
-            scrimBottom: 'rgba(8, 10, 14, 0.74)',
+            baseBg: backdropPalette?.baseBg || '#0B0D12',
             primaryText: '#FFFFFF',
-            secondaryText: 'rgba(255, 255, 255, 0.78)',
-            mutedText: 'rgba(255, 255, 255, 0.62)',
+            secondaryText: 'rgba(255, 255, 255, 0.80)',
+            mutedText: 'rgba(255, 255, 255, 0.64)',
             divider: 'rgba(255, 255, 255, 0.14)',
-            coverBorder: 'rgba(255, 255, 255, 0.16)',
+            coverBorder: 'rgba(255, 255, 255, 0.18)',
             glassBtnBg: 'rgba(255, 255, 255, 0.14)',
-            glassBtnBorder: 'rgba(255, 255, 255, 0.22)',
+            glassBtnBorder: 'rgba(255, 255, 255, 0.24)',
             playPillBg: '#FFFFFF',
             playPillText: '#111827',
-            stickyBarBg: 'rgba(16, 18, 24, 0.52)',
+            stickyBarBg: 'rgba(12, 14, 20, 0.58)',
             sheetBg: 'rgba(22, 25, 34, 0.94)',
             activeRowBg: 'rgba(255, 255, 255, 0.10)',
             savedAccentBg: 'rgba(255, 255, 255, 0.24)',
           }
         : {
-            baseBg: '#F4F6FB',
-            scrimTop: 'rgba(248, 250, 252, 0.62)',
-            scrimMid: 'rgba(244, 246, 250, 0.68)',
-            scrimBottom: 'rgba(241, 245, 249, 0.80)',
+            baseBg: backdropPalette?.baseBg || '#E9EEF6',
             primaryText: '#0F172A',
-            secondaryText: 'rgba(15, 23, 42, 0.74)',
-            mutedText: 'rgba(15, 23, 42, 0.58)',
+            secondaryText: 'rgba(15, 23, 42, 0.80)',
+            mutedText: 'rgba(15, 23, 42, 0.66)',
             divider: 'rgba(15, 23, 42, 0.12)',
             coverBorder: 'rgba(15, 23, 42, 0.12)',
-            glassBtnBg: 'rgba(15, 23, 42, 0.08)',
-            glassBtnBorder: 'rgba(15, 23, 42, 0.14)',
+            glassBtnBg: 'rgba(255, 255, 255, 0.44)',
+            glassBtnBorder: 'rgba(255, 255, 255, 0.65)',
             playPillBg: '#0F172A',
             playPillText: '#FFFFFF',
-            stickyBarBg: 'rgba(248, 250, 252, 0.65)',
+            stickyBarBg: 'rgba(255, 255, 255, 0.72)',
             sheetBg: 'rgba(255, 255, 255, 0.96)',
-            activeRowBg: 'rgba(15, 23, 42, 0.06)',
+            activeRowBg: 'rgba(15, 23, 42, 0.07)',
             savedAccentBg: 'rgba(15, 23, 42, 0.14)',
           },
-    [isDark]
+    [isDark, backdropPalette?.baseBg]
   );
 
   const typeLabel = useMemo(() => {
@@ -915,73 +897,21 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
 
   return (
     <View style={[styles.container, { backgroundColor: uiColors.baseBg }]}>
-      {/* ── Fixed Professional Cover-Reactive Backdrop (unaffected by scroll) ── */}
-      <View style={StyleSheet.absoluteFill} pointerEvents="none">
-        {displayCoverSpec?.artistPortraitUri ? (
-          <>
-            <Image
-              source={{ uri: displayCoverSpec.artistPortraitUri }}
-              style={[
-                styles.backdropUpperStage,
-                { opacity: isDark ? 0.72 : 0.44 },
-              ]}
-              blurRadius={Platform.OS === 'ios' ? 46 : 30}
-              allowDownscaling={false}
-              contentFit="cover"
-            />
-            <LinearGradient
-              colors={displayCoverSpec.palette}
-              start={{ x: 0.1, y: 0 }}
-              end={{ x: 0.9, y: 1 }}
-              style={[StyleSheet.absoluteFill, { opacity: isDark ? 0.42 : 0.34 }]}
-            />
-          </>
-        ) : displayCoverSpec ? (
-          <LinearGradient
-            colors={[
-              displayCoverSpec.palette[0],
-              displayCoverSpec.accentBlob || displayCoverSpec.palette[1],
-              displayCoverSpec.palette[2],
-            ]}
-            start={{ x: 0.12, y: 0 }}
-            end={{ x: 0.88, y: 1 }}
-            style={[StyleSheet.absoluteFill, { opacity: isDark ? 0.72 : 0.76 }]}
-          />
-        ) : (
-          <>
-            {studioCoverUri ? (
-              <Image
-                source={heroArtSource}
-                style={[
-                  styles.backdropUpperStage,
-                  { opacity: isDark ? 0.68 : 0.38 },
-                ]}
-                blurRadius={Platform.OS === 'ios' ? 46 : 30}
-                allowDownscaling={false}
-                contentFit="cover"
-              />
-            ) : null}
-
-            <LinearGradient
-              colors={[atmosphericTint.accentGlow, atmosphericTint.top, atmosphericTint.mid, atmosphericTint.bottom]}
-              locations={[0, 0.24, 0.58, 1]}
-              start={{ x: 0.2, y: 0 }}
-              end={{ x: 0.8, y: 1 }}
-              style={[StyleSheet.absoluteFill, { opacity: studioCoverUri ? (isDark ? 0.36 : 0.24) : 0.96 }]}
-            />
-          </>
-        )}
-
-        <LinearGradient
-          colors={
-            isDark
-              ? ['rgba(7, 9, 14, 0.18)', 'rgba(8, 10, 16, 0.56)', 'rgba(7, 9, 14, 0.88)']
-              : ['rgba(248, 250, 255, 0.36)', 'rgba(244, 246, 251, 0.78)', 'rgba(241, 245, 249, 0.95)']
-          }
-          locations={[0, 0.42, 1]}
-          style={StyleSheet.absoluteFill}
-        />
-      </View>
+      {/* ── Fixed Apple Music Style Dominant-Color Reactive Backdrop ── */}
+      <AppleReactiveBackdrop
+        variant="collection"
+        imageUri={studioCoverUri}
+        mixCoverSpec={displayCoverSpec}
+        fallbackTrack={{
+          videoId: canonicalId,
+          title: displayTitle,
+          artist: displayArtist,
+          thumbnail: studioCoverUri,
+          duration: 0,
+        }}
+        isDark={isDark}
+        onPaletteChange={setBackdropPalette}
+      />
 
       {/* ── Sticky Frosted Header & Floating Glass Controls ── */}
       <View
@@ -1555,14 +1485,6 @@ const styles = StyleSheet.create({
   coverPlaceholder: {
     justifyContent: 'center',
     alignItems: 'center',
-  },
-  backdropUpperStage: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: '76%',
-    transform: [{ scale: 1.35 }],
   },
   heroTitle: {
     fontSize: 23,

@@ -30,6 +30,7 @@ const INNER_INSET = 3;
 interface SwitchSegmentProps {
   index: number;
   isActive: boolean;
+  isDark: boolean;
   iconName: 'musical-notes' | 'videocam';
   indicatorX: SharedValue<number>;
   segmentWidth: number;
@@ -41,6 +42,7 @@ const SwitchSegmentItem: React.FC<SwitchSegmentProps> = React.memo(
   ({
     index,
     isActive,
+    isDark,
     iconName,
     indicatorX,
     segmentWidth,
@@ -57,6 +59,14 @@ const SwitchSegmentItem: React.FC<SwitchSegmentProps> = React.memo(
       };
     });
 
+    const iconColor = isDark
+      ? isActive
+        ? '#FFFFFF'
+        : 'rgba(255, 255, 255, 0.62)'
+      : isActive
+        ? '#0F172A'
+        : 'rgba(15, 23, 42, 0.54)';
+
     return (
       <Pressable
         onPress={onPress}
@@ -67,7 +77,7 @@ const SwitchSegmentItem: React.FC<SwitchSegmentProps> = React.memo(
           <Ionicons
             name={iconName}
             size={compact ? 15 : 16}
-            color={isActive ? '#FFFFFF' : 'rgba(255, 255, 255, 0.62)'}
+            color={iconColor}
           />
         </Animated.View>
       </Pressable>
@@ -210,7 +220,7 @@ export const MediaModeLiquidSwitch: React.FC<MediaModeLiquidSwitchProps> = React
             glassStyle="clear"
             isInteractive={true}
             isDark={isDark}
-            tintColor="rgba(255, 255, 255, 0.06)"
+            tintColor={isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.46)'}
             borderRadius={pillHeight / 2}
             style={[
               styles.outerGlassPill,
@@ -218,6 +228,8 @@ export const MediaModeLiquidSwitch: React.FC<MediaModeLiquidSwitchProps> = React
                 width: pillWidth,
                 height: pillHeight,
                 borderRadius: pillHeight / 2,
+                borderColor: isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(15, 23, 42, 0.10)',
+                borderTopColor: isDark ? 'rgba(255, 255, 255, 0.28)' : 'rgba(255, 255, 255, 0.85)',
               },
             ]}
           >
@@ -231,6 +243,15 @@ export const MediaModeLiquidSwitch: React.FC<MediaModeLiquidSwitchProps> = React
                   height: bubbleHeight,
                   borderRadius: bubbleHeight / 2,
                   borderCurve: 'continuous',
+                  backgroundColor: isDark
+                    ? 'rgba(255, 255, 255, 0.18)'
+                    : 'rgba(255, 255, 255, 0.82)',
+                  borderColor: isDark
+                    ? 'rgba(255, 255, 255, 0.24)'
+                    : 'rgba(15, 23, 42, 0.08)',
+                  borderTopColor: isDark
+                    ? 'rgba(255, 255, 255, 0.36)'
+                    : 'rgba(255, 255, 255, 0.96)',
                 },
                 animatedHighlightPillStyle,
               ]}
@@ -241,6 +262,7 @@ export const MediaModeLiquidSwitch: React.FC<MediaModeLiquidSwitchProps> = React
               <SwitchSegmentItem
                 index={0}
                 isActive={activeIndex === 0}
+                isDark={isDark}
                 iconName="musical-notes"
                 indicatorX={indicatorX}
                 segmentWidth={segmentWidth}
@@ -250,6 +272,7 @@ export const MediaModeLiquidSwitch: React.FC<MediaModeLiquidSwitchProps> = React
               <SwitchSegmentItem
                 index={1}
                 isActive={activeIndex === 1}
+                isDark={isDark}
                 iconName="videocam"
                 indicatorX={indicatorX}
                 segmentWidth={segmentWidth}

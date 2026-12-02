@@ -23,7 +23,12 @@ interface HomeCollectionsRailProps {
   highlightBadge?: string;
   accentColor?: string;
   onPressItem: (item: ArtistAlbumItem) => void;
+  onTitlePress?: () => void;
 }
+
+const CARD_SIZE = 156;
+const CARD_GAP = 14;
+const CARD_STRIDE = CARD_SIZE + CARD_GAP;
 
 /**
  * Shared horizontal Apple Liquid Glass rail for Albums, New Releases, and Playlists.
@@ -37,6 +42,7 @@ export const HomeCollectionsRail: React.FC<HomeCollectionsRailProps> = memo(
     highlightBadge,
     accentColor = 'rgba(255, 255, 255, 0.92)',
     onPressItem,
+    onTitlePress,
   }) => {
     const { theme, isDark } = useTheme();
 
@@ -69,7 +75,7 @@ export const HomeCollectionsRail: React.FC<HomeCollectionsRailProps> = memo(
               glassStyle="regular"
               isDark={isDark}
               isInteractive
-              borderRadius={9}
+              borderRadius={12}
               style={[
                 styles.artFrame,
                 {
@@ -86,7 +92,9 @@ export const HomeCollectionsRail: React.FC<HomeCollectionsRailProps> = memo(
                 artist={item.artist}
                 mediaType={item.type === 'playlist' ? 'track' : 'album'}
                 style={styles.artImage}
-                borderRadius={9}
+                borderRadius={12}
+                priority="normal"
+                allowDownscaling
                 recyclingKey={item.id}
               />
 
@@ -128,21 +136,40 @@ export const HomeCollectionsRail: React.FC<HomeCollectionsRailProps> = memo(
       [isDark, isAr, theme.textPrimary, theme.textSecondary, highlightBadge, accentColor, onPressItem]
     );
 
+    const getItemLayout = useCallback(
+      (_: any, index: number) => ({
+        length: CARD_STRIDE,
+        offset: CARD_STRIDE * index,
+        index,
+      }),
+      []
+    );
+
     if (!items || items.length === 0) return null;
 
     return (
       <View style={styles.section}>
-        <HomeSectionHeader title={title} subtitle={subtitle} isAr={isAr} />
+        <HomeSectionHeader
+          title={title}
+          subtitle={subtitle}
+          isAr={isAr}
+          onTitlePress={onTitlePress}
+          showTitleChevron={Boolean(onTitlePress)}
+        />
 
         <FlatList
           horizontal
           data={items}
           keyExtractor={(item, idx) => `${item.id}-${idx}`}
           renderItem={renderItem}
+          getItemLayout={getItemLayout}
+          snapToInterval={CARD_STRIDE}
+          decelerationRate="fast"
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.listContent}
-          initialNumToRender={3}
-          maxToRenderPerBatch={3}
+          initialNumToRender={5}
+          maxToRenderPerBatch={6}
+          windowSize={5}
           removeClippedSubviews
         />
       </View>
@@ -156,15 +183,15 @@ const styles = StyleSheet.create({
   },
   listContent: {
     paddingHorizontal: 16,
-    gap: 14,
+    gap: CARD_GAP,
   },
   cardWrap: {
-    width: 152,
+    width: CARD_SIZE,
   },
   artFrame: {
-    width: 152,
-    height: 152,
-    borderRadius: 9,
+    width: CARD_SIZE,
+    height: CARD_SIZE,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },

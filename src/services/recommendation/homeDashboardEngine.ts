@@ -4,7 +4,6 @@ import {
   isFakeArtistChannel,
   searchYouTubeMusicAlbums,
   searchYouTubeMusicWithArtist,
-  searchYouTubePlaylists,
   type ArtistAlbumItem,
   type ArtistMatch,
 } from '../youtubeMusicService';
@@ -12,6 +11,7 @@ import { getUniversalArtistAvatar, getUniversalStudioArtwork } from '../../utils
 import { getRegionProfile, getRegionSeedQueries } from '../regionService';
 import type { YouTubeAccountTasteProfile } from '../youtubeAccountSyncService';
 import { generateHomeRecommendationBatch, rankAndBlendHomeTracks } from './homeFeedBlender';
+import { generateReactiveQuickPicks, seedQuickPicksPool } from './quickPicksEngine';
 import {
   getDashboardFeedCache,
   getInFlightDashboardFetch,
@@ -27,7 +27,6 @@ import {
   seedPortraitCacheFromMatches,
 } from './mixCoverEngine';
 import type {
-  HomeArtistRecommendation,
   HomeDashboardFeed,
   HomeMixCollection,
   HomeMoodFilter,
@@ -435,88 +434,6 @@ function buildDynamicForYouMixes(
   return mixes.slice(0, 10);
 }
 
-function buildDynamicArtistsList(
-  taste: UnifiedTasteVector,
-  matchedArtists: ArtistMatch[],
-  discoveredTracks: Track[],
-  ytTaste?: YouTubeAccountTasteProfile | null
-): HomeArtistRecommendation[] {
-  const byKey = new Map<string, HomeArtistRecommendation>();
-  const coreSet = new Set(taste.topArtists.slice(0, 5).map((a) => a.toLowerCase()));
-
-  const upsertArtist = (
-    nameRaw: string | undefined,
-    opts?: Partial<HomeArtistRecommendation>
-  ) => {
-    const clean = cleanArtistName(nameRaw || '').trim();
-    if (!clean || clean.length < 2 || isFakeArtistChannel(clean) || /^(artist|unknown)$/i.test(clean)) {
-      return;
-    }
-    const key = clean.toLowerCase();
-    const existing = byKey.get(key);
-    const avatar = opts?.avatar || existing?.avatar || getUniversalArtistAvatar(null, clean);
-    byKey.set(key, {
-      name: clean,
-      avatar,
-      channelId: opts?.channelId || existing?.channelId,
-      isOfficial: opts?.isOfficial ?? existing?.isOfficial,
-      badgeText: opts?.badgeText || existing?.badgeText,
-      isHorizonDiscovery: opts?.isHorizonDiscovery ?? existing?.isHorizonDiscovery,
-    });
-  };
-
-  // 1. Subscribed YouTube artists (when linked)
-  (ytTaste?.subscribedArtists || []).slice(0, 8).forEach((sub) => {
-    upsertArtist(sub.name, {
-      avatar: sub.avatar,
-      channelId: sub.channelId,
-      isOfficial: true,
-      badgeText: 'YouTube',
-      isHorizonDiscovery: false,
-    });
-  });
-
-  // 2. Real resolved YouTube Music artist matches from live search
-  matchedArtists.forEach((m) => {
-    if (m?.name) {
-      const isHorizon = !coreSet.has(cleanArtistName(m.name).toLowerCase());
-      upsertArtist(m.name, {
-        avatar: m.avatar,
-        channelId: m.channelId,
-        isOfficial: m.isOfficial,
-        badgeText: isHorizon ? 'Discover' : 'For You',
-        isHorizonDiscovery: isHorizon,
-      });
-    }
-  });
-
-  // 3. Top weighted core artists
-  taste.topArtists.slice(0, 8).forEach((name) => {
-    upsertArtist(name, { badgeText: 'For You', isHorizonDiscovery: false });
-  });
-
-  // 4. Horizon-expanded adjacent artists
-  taste.horizonArtists.slice(0, 6).forEach((name) => {
-    upsertArtist(name, { badgeText: 'New Sound', isHorizonDiscovery: true });
-  });
-
-  // 5. Fallback extraction from fresh discovered tracks so cold-start Guests also get real artists
-  if (byKey.size < 6) {
-    for (const tr of discoveredTracks) {
-      if (byKey.size >= 10) break;
-      upsertArtist(tr.artist, {
-        avatar: tr.artistAvatar || getUniversalArtistAvatar(null, tr.artist),
-        channelId: tr.channelId,
-        isOfficial: tr.isOfficial,
-        badgeText: 'Trending',
-        isHorizonDiscovery: true,
-      });
-    }
-  }
-
-  return Array.from(byKey.values()).slice(0, 12);
-}
-
 /**
  * Modular, non-static Home Dashboard generator (Apple Music + YouTube Music architecture).
  * Executes zero YouTube Data API v3 quota calls (uses free InnerTube + local/YouTube cached taste).
@@ -576,6 +493,16 @@ export async function generateHomeDashboardFeed(
           ? `${primaryArtist} album`
           : `${regionTrending} album`;
 
+    const secondAlbumArtist =
+      secondaryArtist && secondaryArtist !== primaryArtist
+        ? secondaryArtist
+        : horizonArtist && horizonArtist !== primaryArtist
+          ? horizonArtist
+          : '';
+    const albumSeedB = secondAlbumArtist
+      ? `${secondAlbumArtist} album`
+      : `${regionStation} official album`;
+
     const releaseSeed = secondaryArtist
       ? `${secondaryArtist} new release 2025 2026`
       : `${regionStation} 2026`;
@@ -606,27 +533,33 @@ export async function generateHomeDashboardFeed(
           ? `${regionStation} emerging artists official`
           : `${rotatePick(MOOD_QUERY_FLAVORS.discover, taste.horizonCursor + 1, 'rising artists mix')} ${region?.countryName || ''}`.trim();
 
-    // Parallel lean fetch: reuses hero batch + albums + new releases + videos + playlists + unheard discovery
+    // Lean parallel fetch for Home Screen: Hero + Diverse 20 Albums For You + Explore/Unheard
     const [
       heroBatch,
-      albumsRes,
-      newReleasesRes,
-      videoSearchRes,
+      albumsResA,
+      albumsResB,
       exploreSearchRes,
       unheardSearchRes,
-      playlistsRes,
     ] = await Promise.all([
       generateHomeRecommendationBatch(taste, {
         activeTrack: options?.activeTrack,
         forceRefresh: options?.forceRefresh,
+        skipHorizonIncrement: true,
       }),
-      searchYouTubeMusicAlbums(albumSeedA, 8).catch(() => [] as ArtistAlbumItem[]),
-      searchYouTubeMusicAlbums(releaseSeed, 8).catch(() => [] as ArtistAlbumItem[]),
-      searchYouTubeMusicWithArtist(videoQuery).catch(() => ({ artist: null, tracks: [] as Track[] })),
+      searchYouTubeMusicAlbums(albumSeedA, 14).catch(() => [] as ArtistAlbumItem[]),
+      albumSeedB !== albumSeedA
+        ? searchYouTubeMusicAlbums(albumSeedB, 14).catch(() => [] as ArtistAlbumItem[])
+        : Promise.resolve([] as ArtistAlbumItem[]),
       searchYouTubeMusicWithArtist(exploreQuery).catch(() => ({ artist: null, tracks: [] as Track[] })),
       searchYouTubeMusicWithArtist(unheardQuery).catch(() => ({ artist: null, tracks: [] as Track[] })),
-      searchYouTubePlaylists(playlistQuery).catch(() => [] as ArtistAlbumItem[]),
     ]);
+
+    const interleavedAlbums: ArtistAlbumItem[] = [];
+    const maxAlbumBatch = Math.max(albumsResA.length, albumsResB.length);
+    for (let i = 0; i < maxAlbumBatch; i++) {
+      if (albumsResA[i]) interleavedAlbums.push(albumsResA[i]);
+      if (albumsResB[i]) interleavedAlbums.push(albumsResB[i]);
+    }
 
     const heroTracks = heroBatch.tracks || [];
     const unheardRaw = deduplicateTracks(
@@ -634,7 +567,7 @@ export async function generateHomeDashboardFeed(
       taste.excludedVideoIds
     );
     const exploreRaw = deduplicateTracks(
-      [...(exploreSearchRes?.tracks || []), ...(videoSearchRes?.tracks || []), ...unheardRaw],
+      [...(exploreSearchRes?.tracks || []), ...unheardRaw],
       taste.excludedVideoIds
     );
     const blendedExplore = rankAndBlendHomeTracks(exploreRaw, taste, null, 24);
@@ -650,36 +583,25 @@ export async function generateHomeDashboardFeed(
       ).catch(() => {});
     }
 
-    const quickPicks = deduplicateTracks(
-      [...heroTracks, ...blendedExplore],
+    const quickPicksCandidatePool = deduplicateTracks(
+      [...blendedUnheard, ...blendedExplore, ...heroTracks],
       taste.excludedVideoIds
-    ).slice(0, 9);
+    );
+    seedQuickPicksPool(taste.scopeKey, mood, quickPicksCandidatePool);
 
-    const musicVideos = deduplicateTracks(
-      [...(videoSearchRes?.tracks || []), ...blendedExplore],
-      taste.excludedVideoIds
-    ).slice(0, 10);
+    const quickPicks = await generateReactiveQuickPicks({
+      seedTrack: options?.activeTrack || heroTracks[0] || null,
+      taste,
+      mood,
+      fallbackPool: quickPicksCandidatePool,
+      forceRefresh: options?.forceRefresh,
+      advanceRotation: Boolean(options?.forceRefresh),
+      skipNetwork: true,
+    });
 
-    const albums = deduplicateAlbums(albumsRes).slice(0, 10);
-    const seenAlbumIds = new Set(albums.map((a) => a.id));
-    const newReleases = deduplicateAlbums(newReleasesRes)
-      .filter((r) => !seenAlbumIds.has(r.id))
-      .slice(0, 10);
-
-    // Combine user's synced YouTube playlists + live YouTube mixes
-    const syncedYtPlaylists: ArtistAlbumItem[] = (options?.youtubeTaste?.playlists || []).map((pl) => ({
-      id: pl.id,
-      title: pl.title,
-      artist: options?.youtubeTaste?.channelTitle || 'YouTube Music',
-      year: 'YouTube',
-      cover: pl.cover || pl.tracks?.[0]?.thumbnail || '',
-      trackCount: pl.trackCount,
-      type: 'playlist' as const,
-    }));
-    const playlists = deduplicateAlbums([...syncedYtPlaylists, ...playlistsRes]).slice(0, 12);
+    const albums = deduplicateAlbums(interleavedAlbums).slice(0, 20);
 
     const matchedArtists: ArtistMatch[] = [];
-    if (videoSearchRes?.artist) matchedArtists.push(videoSearchRes.artist);
     if (exploreSearchRes?.artist) matchedArtists.push(exploreSearchRes.artist);
     if (unheardSearchRes?.artist) matchedArtists.push(unheardSearchRes.artist);
 
@@ -689,38 +611,7 @@ export async function generateHomeDashboardFeed(
       ...(options?.youtubeTaste?.subscribedArtists || []),
     ]);
 
-    const artists = buildDynamicArtistsList(
-      taste,
-      matchedArtists,
-      allNewTracks,
-      options?.youtubeTaste
-    );
-
-    // Resolve and persist genuine artist profile portraits (cached forever in AsyncStorage)
     const resolvedPortraits: Record<string, string | null> = {};
-    const portraitTargets = Array.from(
-      new Set(
-        [
-          ...taste.topArtists.slice(0, 3),
-          ...taste.horizonArtists.slice(0, 2),
-          ...artists.slice(0, 4).map((a) => a.name),
-        ].filter(Boolean)
-      )
-    ).slice(0, 6);
-
-    await Promise.all(
-      portraitTargets.map(async (artName) => {
-        const url = await resolveArtistPortraitForCoverAsync(artName).catch(() => null);
-        if (url) {
-          resolvedPortraits[artName.toLowerCase()] = url;
-        }
-      })
-    );
-
-    const enrichedArtists: HomeArtistRecommendation[] = artists.map((art) => {
-      const hit = resolvedPortraits[art.name.toLowerCase()];
-      return hit ? { ...art, avatar: hit } : art;
-    });
 
     const mixSeedPool = deduplicateTracks(
       [...heroTracks, ...blendedExplore],
@@ -736,7 +627,7 @@ export async function generateHomeDashboardFeed(
       options?.youtubeTaste
     );
 
-    // Ensure portraits are also resolved for any lead artist surfaced in rawMixes
+    // Resolve portraits only for lead artists surfaced in Made For You mixes
     const mixExtraArtists = rawMixes
       .map((m) =>
         m.kind === 'artist_radio'
@@ -778,10 +669,10 @@ export async function generateHomeDashboardFeed(
       quickPicks,
       forYouMixes,
       albums,
-      newReleases: newReleases.length > 0 ? newReleases : albums.slice(0, 6),
-      artists: enrichedArtists,
-      musicVideos,
-      playlists,
+      newReleases: [],
+      artists: [],
+      musicVideos: [],
+      playlists: [],
       exploreTracks: blendedExplore.slice(0, 12),
       generatedAt: Date.now(),
       seedSummary: primaryArtist || heroBatch.seedLabel || 'Discovery',
@@ -797,4 +688,47 @@ export async function generateHomeDashboardFeed(
   } finally {
     setInFlightDashboardFetch(taste.scopeKey, mood, null);
   }
+}
+
+/**
+ * Expands the Albums For You shelf to up to 20 tailored albums when the user
+ * opens the dedicated 20-album list window from the Home Screen header.
+ */
+export async function fetchExtendedAlbumsForYou(
+  seedArtists: string[],
+  existingAlbums: ArtistAlbumItem[],
+  targetCount: number = 20
+): Promise<ArtistAlbumItem[]> {
+  const dedupedExisting = deduplicateAlbums(existingAlbums || []);
+  if (dedupedExisting.length >= targetCount) {
+    return dedupedExisting.slice(0, targetCount);
+  }
+
+  const queries: string[] = [];
+  for (const raw of seedArtists) {
+    const clean = cleanArtistName(raw).trim();
+    if (clean.length >= 2) {
+      queries.push(`${clean} album`);
+    }
+    if (queries.length >= 3) break;
+  }
+  if (queries.length === 0) {
+    queries.push('top albums official audio', 'best new albums official');
+  } else if (queries.length < 2) {
+    queries.push('popular music albums official');
+  }
+
+  const batches = await Promise.all(
+    queries.map((q) => searchYouTubeMusicAlbums(q, 14).catch(() => [] as ArtistAlbumItem[]))
+  );
+
+  const merged: ArtistAlbumItem[] = [...dedupedExisting];
+  const maxBatch = batches.reduce((m, b) => Math.max(m, b.length), 0);
+  for (let i = 0; i < maxBatch; i++) {
+    for (const batch of batches) {
+      if (batch[i]) merged.push(batch[i]);
+    }
+  }
+
+  return deduplicateAlbums(merged).slice(0, targetCount);
 }

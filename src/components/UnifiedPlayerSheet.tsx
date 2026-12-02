@@ -59,6 +59,8 @@ import { OfflineVideoStage } from '../features/player/components/OfflineVideoSta
 import { useNetworkStore } from '../services/networkService';
 import { isNativeLiquidTabsAvailable } from '../navigation/navigationConfig';
 import { LiquidGlassSurface } from './LiquidGlassSurface';
+import { AppleReactiveBackdrop } from './AppleReactiveBackdrop';
+import type { ReactiveCoverPalette } from '../services/coverColorExtractor';
 import { MarqueeText } from './MarqueeText';
 import { CircularDownloadProgress } from './CircularDownloadProgress';
 import { PlayerArtworkStage } from '../features/player/components/PlayerArtworkStage';
@@ -1102,6 +1104,46 @@ const heroArtworkUrl = useMemo(() => {
   );
 }, [currentTrack?.videoId, currentTrack?.thumbnail, currentTrack?.title, currentTrack?.artist]);
 
+const [fullPlayerPalette, setFullPlayerPalette] = useState<ReactiveCoverPalette | null>(null);
+
+const playerUi = useMemo(
+  () =>
+    isDark
+      ? {
+          baseBg: fullPlayerPalette?.baseBg || '#121318',
+          textPrimary: '#FFFFFF',
+          textSecondary: 'rgba(255, 255, 255, 0.72)',
+          textMuted: 'rgba(255, 255, 255, 0.65)',
+          iconPrimary: '#FFFFFF',
+          iconSecondary: 'rgba(255, 255, 255, 0.86)',
+          iconMuted: 'rgba(255, 255, 255, 0.48)',
+          circleBtnBg: 'rgba(255, 255, 255, 0.14)',
+          grabBar: 'rgba(255, 255, 255, 0.36)',
+          queueActiveBg: 'rgba(255, 255, 255, 0.86)',
+          queueActiveIcon: '#121318',
+          repeatBadgeBg: '#FFFFFF',
+          repeatBadgeText: '#000000',
+          metaThumbBg: 'rgba(255, 255, 255, 0.12)',
+        }
+      : {
+          baseBg: fullPlayerPalette?.baseBg || '#ECEFF6',
+          textPrimary: '#0F172A',
+          textSecondary: 'rgba(15, 23, 42, 0.74)',
+          textMuted: 'rgba(15, 23, 42, 0.64)',
+          iconPrimary: '#0F172A',
+          iconSecondary: 'rgba(15, 23, 42, 0.84)',
+          iconMuted: 'rgba(15, 23, 42, 0.44)',
+          circleBtnBg: 'rgba(15, 23, 42, 0.08)',
+          grabBar: 'rgba(15, 23, 42, 0.24)',
+          queueActiveBg: '#0F172A',
+          queueActiveIcon: '#FFFFFF',
+          repeatBadgeBg: '#0F172A',
+          repeatBadgeText: '#FFFFFF',
+          metaThumbBg: 'rgba(15, 23, 42, 0.08)',
+        },
+  [isDark, fullPlayerPalette?.baseBg]
+);
+
 const handleShare = async () => {
   if (!currentTrack) return;
   try {
@@ -1514,68 +1556,20 @@ return (
                 styles.fullPlayerOverlay,
                 animatedFullStyle,
                 {
-                  backgroundColor: '#121318',
+                  backgroundColor: playerUi.baseBg,
                   overflow: 'hidden',
                 },
               ]}
               pointerEvents={isPlayerModalVisible ? 'auto' : 'none'}
             >
-              {/* ── 1. Dual-Pass True Cover Color Diffusion Backdrop (One-Color or Multi-Color Gradient) ── */}
-              <View style={[StyleSheet.absoluteFill, { overflow: 'hidden' }]} pointerEvents="none">
-                <View style={[StyleSheet.absoluteFill, { backgroundColor: '#121318' }]} />
-
-                {/* Pass A: Wide Dominant Color Wash (monochromatic covers fuse into one color, multi-color into gradients) */}
-                {heroArtworkSources && heroArtworkSources.length > 0 && (
-                  <>
-                    <Image
-                      source={heroArtworkSources}
-                      style={[
-                        StyleSheet.absoluteFill,
-                        {
-                          transform: [{ scale: 2.1 }],
-                          opacity: 1,
-                        },
-                      ]}
-                      contentFit="cover"
-                      blurRadius={Platform.OS === 'ios' ? 72 : 40}
-                      priority="high"
-                      cachePolicy="memory-disk"
-                      transition={0}
-                    />
-
-                    {/* Pass B: Subtle Spatial Gradient Drift for Multi-Tone Depth */}
-                    <Image
-                      source={heroArtworkSources}
-                      style={[
-                        StyleSheet.absoluteFill,
-                        {
-                          transform: [{ scale: 1.45 }, { translateY: 20 }],
-                          opacity: 0.34,
-                        },
-                      ]}
-                      contentFit="cover"
-                      blurRadius={Platform.OS === 'ios' ? 48 : 28}
-                      priority="low"
-                      cachePolicy="memory-disk"
-                      transition={0}
-                    />
-                  </>
-                )}
-
-                {/* Calibrated Apple Contrast Veil (preserves vivid cover colors while keeping white typography crisp) */}
-                <LinearGradient
-                  colors={[
-                    'rgba(0, 0, 0, 0.22)',
-                    'rgba(0, 0, 0, 0.12)',
-                    'rgba(0, 0, 0, 0.22)',
-                    'rgba(0, 0, 0, 0.38)',
-                  ]}
-                  locations={[0, 0.28, 0.68, 1]}
-                  start={{ x: 0.5, y: 0 }}
-                  end={{ x: 0.5, y: 1 }}
-                  style={StyleSheet.absoluteFill}
-                />
-              </View>
+              {/* ── 1. Apple Music Dominant-Color Reactive Backdrop (Light & Dark Adaptive) ── */}
+              <AppleReactiveBackdrop
+                variant="collection"
+                imageUri={heroArtworkUrl}
+                fallbackTrack={currentTrack}
+                isDark={isDark}
+                onPaletteChange={setFullPlayerPalette}
+              />
 
               {/* Viewport-Locked Fixed Content - Full Viewport Swipe-to-Dismiss */}
               <GestureDetector gesture={fullPanGesture}>
@@ -1604,7 +1598,7 @@ return (
                         isDeviceLandscape && styles.grabBarContainerLandscape,
                       ]}
                     >
-                      <View style={styles.grabBarLight} />
+                      <View style={[styles.grabBarLight, { backgroundColor: playerUi.grabBar }]} />
                     </View>
 
                     <Animated.View style={[styles.headerCenterOnly, rotationStageStyle]}>
@@ -1679,6 +1673,7 @@ return (
                           <PlayerArtworkStage
                             artworkSource={heroArtworkSources}
                             isPlaying={isPlaying}
+                            isDark={isDark}
                             size={cardWidth}
                           />
                         ) : (
@@ -1730,7 +1725,13 @@ return (
                     >
                       {/* 3. Clean Track Metadata + Morphing Mini Artwork + [ ♥ Favorite ] + [ ⋯ Options ] */}
                       <View style={styles.metaRow}>
-                        <Animated.View style={[styles.metaMiniArtworkWrap, animatedMetaThumbStyle]}>
+                        <Animated.View
+                          style={[
+                            styles.metaMiniArtworkWrap,
+                            { backgroundColor: playerUi.metaThumbBg },
+                            animatedMetaThumbStyle,
+                          ]}
+                        >
                           <Image
                             source={heroArtworkSources}
                             style={styles.metaMiniArtwork}
@@ -1742,7 +1743,8 @@ return (
                         <View style={styles.metaTextCol}>
                           <MarqueeText
                             text={currentTrack.title || 'Track Title'}
-                            style={styles.fullTrackTitleApple}
+                            isDark={isDark}
+                            style={[styles.fullTrackTitleApple, { color: playerUi.textPrimary }]}
                             speedPxPerSec={30}
                             pauseStartMs={2000}
                             pauseEndMs={1500}
@@ -1752,11 +1754,14 @@ return (
                             onPress={handleGoToArtist}
                             style={styles.fullArtistRow}
                           >
-                            <Text style={styles.fullArtistNameApple} numberOfLines={1}>
+                            <Text
+                              style={[styles.fullArtistNameApple, { color: playerUi.textSecondary }]}
+                              numberOfLines={1}
+                            >
                               {cleanArtistName(currentTrack.artist || 'Artist')}
                             </Text>
                             {currentTrack.isOfficial && (
-                              <Ionicons name="checkmark-circle" size={14} color="rgba(255,255,255,0.85)" />
+                              <Ionicons name="checkmark-circle" size={14} color={playerUi.iconSecondary} />
                             )}
                           </TouchableOpacity>
                         </View>
@@ -1770,12 +1775,12 @@ return (
                               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                               toggleLike(currentTrack);
                             }}
-                            style={styles.appleMetaCircleBtn}
+                            style={[styles.appleMetaCircleBtn, { backgroundColor: playerUi.circleBtnBg }]}
                           >
                             <Ionicons
                               name={isLiked ? 'heart' : 'heart-outline'}
                               size={17}
-                              color={isLiked ? '#FF375F' : '#FFFFFF'}
+                              color={isLiked ? '#FF375F' : playerUi.iconPrimary}
                             />
                           </TouchableOpacity>
 
@@ -1784,12 +1789,12 @@ return (
                             activeOpacity={0.75}
                             hitSlop={{ top: 10, bottom: 10, left: 6, right: 10 }}
                             onPress={handleOpenTrackMenu}
-                            style={styles.appleMetaCircleBtn}
+                            style={[styles.appleMetaCircleBtn, { backgroundColor: playerUi.circleBtnBg }]}
                           >
                             <Ionicons
                               name="ellipsis-horizontal"
                               size={17}
-                              color="#FFFFFF"
+                              color={playerUi.iconPrimary}
                             />
                           </TouchableOpacity>
                         </View>
@@ -1798,8 +1803,8 @@ return (
                       {/* 4. High-Precision Expanding Timeline Scrubber */}
                       <AppleTimelineScrubber
                         onSeekCommit={handleScrubberSeek}
-                        isDark={true}
-                        themeMuted="rgba(255,255,255,0.65)"
+                        isDark={isDark}
+                        themeMuted={playerUi.textMuted}
                         onScrubbingStateChange={(scrubbing) => {
                           isScrubbingTimeline.value = scrubbing;
                         }}
@@ -1826,7 +1831,7 @@ return (
                           <Ionicons
                             name="shuffle"
                             size={isDeviceLandscape || playerMediaMode === 'video' ? 19 : 21}
-                            color={isShuffle ? '#FFFFFF' : 'rgba(255,255,255,0.48)'}
+                            color={isShuffle ? playerUi.iconPrimary : playerUi.iconMuted}
                           />
                         </TouchableOpacity>
 
@@ -1843,7 +1848,7 @@ return (
                             <MaterialCommunityIcons
                               name="rewind-10"
                               size={isDeviceLandscape ? 23 : 25}
-                              color="rgba(255,255,255,0.86)"
+                              color={playerUi.iconSecondary}
                             />
                           </TouchableOpacity>
                         )}
@@ -1859,7 +1864,7 @@ return (
                           <Ionicons
                             name="play-back"
                             size={isDeviceLandscape || playerMediaMode === 'video' ? 27 : 30}
-                            color="#FFFFFF"
+                            color={playerUi.iconPrimary}
                           />
                         </TouchableOpacity>
 
@@ -1875,7 +1880,7 @@ return (
                           <Ionicons
                             name={isPlaying ? 'pause' : 'play'}
                             size={isDeviceLandscape ? 38 : playerMediaMode === 'video' ? 40 : 44}
-                            color="#FFFFFF"
+                            color={playerUi.iconPrimary}
                             style={{ marginLeft: isPlaying ? 0 : 4 }}
                           />
                         </TouchableOpacity>
@@ -1891,7 +1896,7 @@ return (
                           <Ionicons
                             name="play-forward"
                             size={isDeviceLandscape || playerMediaMode === 'video' ? 27 : 30}
-                            color="#FFFFFF"
+                            color={playerUi.iconPrimary}
                           />
                         </TouchableOpacity>
 
@@ -1908,7 +1913,7 @@ return (
                             <MaterialCommunityIcons
                               name="fast-forward-10"
                               size={isDeviceLandscape ? 23 : 25}
-                              color="rgba(255,255,255,0.86)"
+                              color={playerUi.iconSecondary}
                             />
                           </TouchableOpacity>
                         )}
@@ -1925,11 +1930,11 @@ return (
                             <Ionicons
                               name="repeat"
                               size={isDeviceLandscape || playerMediaMode === 'video' ? 19 : 21}
-                              color={repeatMode !== 'off' ? '#FFFFFF' : 'rgba(255,255,255,0.48)'}
+                              color={repeatMode !== 'off' ? playerUi.iconPrimary : playerUi.iconMuted}
                             />
                             {repeatMode === 'one' && (
-                              <View style={[styles.repeatBadge, { backgroundColor: '#FFFFFF' }]}>
-                                <Text style={[styles.repeatBadgeText, { color: '#000000' }]}>1</Text>
+                              <View style={[styles.repeatBadge, { backgroundColor: playerUi.repeatBadgeBg }]}>
+                                <Text style={[styles.repeatBadgeText, { color: playerUi.repeatBadgeText }]}>1</Text>
                               </View>
                             )}
                           </View>
@@ -1938,6 +1943,7 @@ return (
 
                       {/* 6. Real Apple Music Volume Control Slider */}
                       <AppleVolumeSlider
+                        isDark={isDark}
                         onSlidingStateChange={(sliding) => {
                           isScrubbingTimeline.value = sliding;
                         }}
@@ -1982,9 +1988,12 @@ return (
                                     : 'radio-outline'
                             }
                             size={isDeviceLandscape ? 19 : 21}
-                            color="rgba(255, 255, 255, 0.78)"
+                            color={playerUi.iconSecondary}
                           />
-                          <Text style={styles.footerRouteLabel} numberOfLines={1}>
+                          <Text
+                            style={[styles.footerRouteLabel, { color: playerUi.textSecondary }]}
+                            numberOfLines={1}
+                          >
                             {audioRouteInfo.portName}
                           </Text>
                         </TouchableOpacity>
@@ -1999,13 +2008,16 @@ return (
                             hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
                             style={[
                               styles.footerQueueBtn,
-                              queueExpanded && styles.footerQueueBtnActive,
+                              queueExpanded && [
+                                styles.footerQueueBtnActive,
+                                { backgroundColor: playerUi.queueActiveBg },
+                              ],
                             ]}
                           >
                             <Ionicons
                               name="list"
                               size={isDeviceLandscape ? 19 : 21}
-                              color={queueExpanded ? '#121318' : 'rgba(255, 255, 255, 0.80)'}
+                              color={queueExpanded ? playerUi.queueActiveIcon : playerUi.iconSecondary}
                             />
                           </TouchableOpacity>
                         </View>

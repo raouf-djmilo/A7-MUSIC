@@ -28,27 +28,32 @@ const CAROUSEL_SPRING = {
 };
 
 // Debounce playback switch during rapid multi-card flicking so fast swipes stay lock-free 120fps
-const SWIPE_AUDIO_SETTLE_DELAY_MS = 250;
+const SWIPE_AUDIO_SETTLE_DELAY_MS = 260;
 
-// Persistent 7-slot pool across Portrait & Landscape: slots at ±3 sit at opacity=0 before recycling
-const SLOT_OFFSETS = [-3, -2, -1, 0, 1, 2, 3];
-const SLOT_POOL_SIZE = SLOT_OFFSETS.length;
-const PREFETCH_AHEAD_THRESHOLD = 8;
+// Portrait: 5 pooled slots; Landscape: 9 pooled slots (7 visible [-3..+3] + 2 invisible wings [±4])
+const PORTRAIT_OFFSETS = [-2, -1, 0, 1, 2];
+const LANDSCAPE_OFFSETS = [-4, -3, -2, -1, 0, 1, 2, 3, 4];
+const SLOT_POOL_SIZE = LANDSCAPE_OFFSETS.length;
+const PREFETCH_AHEAD_THRESHOLD = 10; // Ensure >= 10 buffered cards ready on both left and right
 
-const clampIndex = (idx: number, length: number): number => {
+const clampVirtual = (vPos: number, minV: number, maxV: number): number => {
   'worklet';
-  if (length <= 0) return 0;
-  return Math.max(0, Math.min(length - 1, idx));
+  if (maxV < minV) return 0;
+  return Math.max(minV, Math.min(maxV, vPos));
 };
 
 /**
  * 120fps Apple Liquid Glass timeline-radio swipe carousel:
  * - Portrait: Centered Apple Music square hero cover + Liquid Glass marquee bar.
- * - Landscape: Smooth multi-card horizontal fanned carousel with locked horizontal Pan priority.
- * - Zero audio/network thrashing on rapid multi-card flicks (`SWIPE_AUDIO_SETTLE_DELAY_MS`).
+ * - Landscape: Clean 7-card pure square fanned carousel occupying the initial viewport cleanly
+ *   (no bottom glass caption pills, no Quick Picks peeking at top scroll).
+ * - Bi-directional virtual indexing (`originOffset`) + ±10 predictive prefetching on BOTH sides
+ *   so fast left/right scrolling never blocks or hits loading pauses.
  */
 export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = React.memo(({
   tracks,
+  originOffset = 0,
+  isRefreshing = false,
   onTrackSelect,
   onActiveCardChange,
   onLoadMore,
@@ -67,19 +72,40 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
   const playTrack = useAudioStore((s) => s.playTrack);
   const setPlayerModalVisible = useAudioStore((s) => s.setPlayerModalVisible);
 
-  const { cardWidth, cardHeight, cardSpacing, dragUnitPx } = useMemo(() => {
+  const {
+    cardWidth,
+    cardHeight,
+    cardSpacing,
+    dragUnitPx,
+    landscapeStageHeight,
+    landscapeStagePaddingTop,
+  } = useMemo(() => {
     if (isLandscape) {
-      const topReserved = Math.max(safeInsets.top, 8) + 46;
-      const bottomReserved = (hasMiniPlayer ? 112 : 66) + Math.max(safeInsets.bottom - 14, 0);
-      const stageAvailableH = Math.max(150, windowHeight - topReserved - bottomReserved);
-      const footerH = 48;
-      const squareSize = Math.max(128, Math.min(Math.round(stageAvailableH - footerH - 16), 204));
-      const spacing = Math.round(squareSize * 0.78);
+      // Exact height of LiquidTabHeader in landscape: max(safeInsets.top, 8) + ~29 title + 4 bottomPadding
+      const headerHeight = Math.max(safeInsets.top, 8) + 37;
+      const fullStageH = Math.max(240, windowHeight - headerHeight);
+      const bottomDockReserved =
+        (hasMiniPlayer ? 116 : 68) + Math.max(safeInsets.bottom - 14, 0);
+      const clearUpperH = Math.max(150, fullStageH - bottomDockReserved);
+
+      // Clean square cards only (no bottom caption bar in landscape) -> fits 7 cards across width cleanly
+      const maxByWidth = Math.floor((windowWidth - 80) / 4.25);
+      const squareSize = Math.max(
+        132,
+        Math.min(Math.round(clearUpperH * 0.78), maxByWidth, 188)
+      );
+      const spacing = Math.round(squareSize * 0.72);
+      const freeSpaceAboveDock = Math.max(12, clearUpperH - squareSize);
+      // Lower the cards slightly away from the top "Home" header while leaving clean space above MiniPlayer
+      const topPad = Math.round(freeSpaceAboveDock * 0.58);
+
       return {
         cardWidth: squareSize,
-        cardHeight: squareSize + footerH + 8,
+        cardHeight: squareSize,
         cardSpacing: spacing,
-        dragUnitPx: Math.max(58, Math.round(spacing * 0.82)),
+        dragUnitPx: Math.max(54, Math.round(spacing * 0.82)),
+        landscapeStageHeight: fullStageH,
+        landscapeStagePaddingTop: topPad,
       };
     }
 
@@ -93,31 +119,55 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
       cardHeight: squareSize + footerH + 10,
       cardSpacing: spacing,
       dragUnitPx: Math.round(spacing * 0.75),
+      landscapeStageHeight: 0,
+      landscapeStagePaddingTop: 0,
     };
   }, [isLandscape, windowWidth, windowHeight, safeInsets.top, safeInsets.bottom, hasMiniPlayer]);
 
   const numTracks = tracks.length;
+  const minVirtualPos = numTracks > 0 ? -originOffset : 0;
+  const maxVirtualPos = numTracks > 0 ? numTracks - 1 - originOffset : 0;
 
-  const initialIndex = useMemo(() => {
+  const initialVirtualPos = useMemo(() => {
     const initialPlaying = useAudioStore.getState().currentTrack;
     if (!initialPlaying?.videoId || numTracks === 0) return 0;
     const found = tracks.findIndex((t) => t.videoId === initialPlaying.videoId);
-    return found !== -1 ? found : 0;
+    return found !== -1 ? found - originOffset : 0;
   }, []);
 
-  const virtualIndex = useSharedValue(initialIndex);
-  const dragStartVirtual = useSharedValue(initialIndex);
+  const virtualIndex = useSharedValue(initialVirtualPos);
+  const dragStartVirtual = useSharedValue(initialVirtualPos);
+  const settledVirtualSV = useSharedValue(initialVirtualPos);
+  const minVirtualSV = useSharedValue(minVirtualPos);
+  const maxVirtualSV = useSharedValue(maxVirtualPos);
+  const numTracksSV = useSharedValue(numTracks);
+  const hasActivatedPan = useSharedValue(false);
   const didSettleInEnd = useSharedValue(false);
   const isLandscapeSV = useSharedValue(isLandscape ? 1 : 0);
-  const [settledIndex, setSettledIndex] = useState(initialIndex);
+  const [settledVirtualPos, setSettledVirtualPos] = useState(initialVirtualPos);
 
   useEffect(() => {
     isLandscapeSV.value = isLandscape ? 1 : 0;
   }, [isLandscape, isLandscapeSV]);
 
-  const settledIndexRef = useRef(initialIndex);
+  useEffect(() => {
+    numTracksSV.value = numTracks;
+    minVirtualSV.value = minVirtualPos;
+    maxVirtualSV.value = maxVirtualPos;
+  }, [numTracks, minVirtualPos, maxVirtualPos, numTracksSV, minVirtualSV, maxVirtualSV]);
+
+  const settledVirtualRef = useRef(initialVirtualPos);
+  const originOffsetRef = useRef(originOffset);
+  originOffsetRef.current = originOffset;
+  const focusedTrackIdRef = useRef<string | null>(
+    tracks[initialVirtualPos + originOffset]?.videoId || null
+  );
   const lastSelfSelectedIdRef = useRef<string | null>(null);
   const audioSwitchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isRefreshingRef = useRef(isRefreshing);
+  isRefreshingRef.current = isRefreshing;
+  const lastRefreshEndedAtRef = useRef(0);
+  const prevRefreshingRef = useRef(isRefreshing);
   const tracksRef = useRef(tracks);
   tracksRef.current = tracks;
 
@@ -129,79 +179,191 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
   }, []);
 
   useEffect(() => {
+    if (isRefreshing) {
+      cancelPendingAudioSwitch();
+    } else if (prevRefreshingRef.current && !isRefreshing) {
+      lastRefreshEndedAtRef.current = Date.now();
+    }
+    prevRefreshingRef.current = isRefreshing;
+  }, [isRefreshing, cancelPendingAudioSwitch]);
+
+  useEffect(() => {
     return () => {
       cancelPendingAudioSwitch();
     };
   }, [cancelPendingAudioSwitch]);
 
-  const handleSettle = useCallback(
-    (targetVirtualInt: number) => {
-      if (numTracks === 0) return;
-      const clampedIdx = Math.max(0, Math.min(numTracks - 1, targetVirtualInt));
+  const onTrackSelectRef = useRef(onTrackSelect);
+  onTrackSelectRef.current = onTrackSelect;
+  const onActiveCardChangeRef = useRef(onActiveCardChange);
+  onActiveCardChangeRef.current = onActiveCardChange;
+  const onLoadMoreRef = useRef(onLoadMore);
+  onLoadMoreRef.current = onLoadMore;
 
-      settledIndexRef.current = clampedIdx;
-      setSettledIndex(clampedIdx);
-
-      const targetTrack = tracks[clampedIdx];
-      if (!targetTrack) return;
-
-      lastSelfSelectedIdRef.current = targetTrack.videoId || null;
-
-      if (numTracks > 1 && clampedIdx >= numTracks - PREFETCH_AHEAD_THRESHOLD && onLoadMore) {
-        onLoadMore();
-      }
-
-      for (let ahead = 1; ahead <= 3; ahead++) {
-        const nextTrack = tracks[clampedIdx + ahead];
-        if (nextTrack?.thumbnail) {
+  const prefetchNeighborhoodArtwork = useCallback(
+    (centerArrayIdx: number, list: typeof tracks) => {
+      for (let delta = -5; delta <= 5; delta++) {
+        if (delta === 0) continue;
+        const neighbor = list[centerArrayIdx + delta];
+        if (neighbor?.thumbnail) {
           const sources = getUniversalStudioArtworkSource(
-            nextTrack.thumbnail,
-            nextTrack.title,
-            nextTrack.artist,
-            nextTrack.videoId
+            neighbor.thumbnail,
+            neighbor.title,
+            neighbor.artist,
+            neighbor.videoId,
+            { preferMaxRes: false }
           );
-          const firstUrl = typeof sources?.[0] === 'string' ? sources[0] : (sources?.[0] as any)?.uri;
+          const firstUrl =
+            typeof sources?.[0] === 'string' ? sources[0] : (sources?.[0] as any)?.uri;
           if (firstUrl) {
             Image.prefetch(firstUrl).catch(() => {});
           }
         }
       }
+    },
+    []
+  );
 
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-      onActiveCardChange?.(targetTrack);
+  const checkBidirectionalBuffer = useCallback(
+    (curVirtualPos: number, count: number, curOrigin: number) => {
+      if (count <= 1 || !onLoadMoreRef.current) return;
+      const curMinV = -curOrigin;
+      const curMaxV = count - 1 - curOrigin;
+      if (curMaxV - curVirtualPos <= PREFETCH_AHEAD_THRESHOLD) {
+        onLoadMoreRef.current('right', curVirtualPos);
+      }
+      if (curVirtualPos - curMinV <= PREFETCH_AHEAD_THRESHOLD) {
+        onLoadMoreRef.current('left', curVirtualPos);
+      }
+    },
+    []
+  );
 
-      // Debounce audio load/play so rapid multi-card flicks never hammer TrackPlayer or InnerTube
+  const handleSettle = useCallback(
+    (targetVirtualInt: number, options?: { fromTap?: boolean }) => {
+      const currentTracks = tracksRef.current;
+      const count = currentTracks.length;
+      const curOrigin = originOffsetRef.current;
+      if (count === 0) return;
+
+      const minV = -curOrigin;
+      const maxV = count - 1 - curOrigin;
+      const clampedVPos = Math.max(minV, Math.min(maxV, targetVirtualInt));
+      const arrayIdx = clampedVPos + curOrigin;
+      const targetTrack = currentTracks[arrayIdx];
+      if (!targetTrack) return;
+
+      const prevFocusedId = focusedTrackIdRef.current;
+      const cardChanged = Boolean(targetTrack.videoId && targetTrack.videoId !== prevFocusedId);
+
+      settledVirtualRef.current = clampedVPos;
+      settledVirtualSV.value = clampedVPos;
+      focusedTrackIdRef.current = targetTrack.videoId || null;
+      setSettledVirtualPos(clampedVPos);
+
+      checkBidirectionalBuffer(clampedVPos, count, curOrigin);
+      prefetchNeighborhoodArtwork(arrayIdx, currentTracks);
+
+      if (cardChanged) {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      }
+      onActiveCardChangeRef.current?.(targetTrack);
+
       cancelPendingAudioSwitch();
+
+      // Never trigger or resume playback during Pull-to-Refresh or immediately after refresh settles
+      if (isRefreshingRef.current || Date.now() - lastRefreshEndedAtRef.current < 450) {
+        return;
+      }
+
+      // If gesture returned onto the exact same card (not an explicit tap), never trigger playback
+      if (!options?.fromTap && !cardChanged) {
+        return;
+      }
+
       const targetId = targetTrack.videoId;
       audioSwitchTimerRef.current = setTimeout(() => {
         audioSwitchTimerRef.current = null;
+        if (isRefreshingRef.current) return;
+
         const latestState = useAudioStore.getState();
+        // Strictly preserve paused playback state unless user explicitly tapped a card
+        if (!options?.fromTap && latestState.isUserPauseAction && !latestState.isPlaying) {
+          return;
+        }
+        if (!options?.fromTap && latestState.currentTrack?.videoId === targetId) {
+          return;
+        }
         const isAlreadyPlayingThis =
           latestState.currentTrack?.videoId === targetId && latestState.isPlaying;
         if (!isAlreadyPlayingThis) {
-          onTrackSelect?.(targetTrack);
+          lastSelfSelectedIdRef.current = targetId || null;
+          onTrackSelectRef.current?.(targetTrack);
         }
-      }, SWIPE_AUDIO_SETTLE_DELAY_MS);
+      }, options?.fromTap ? 0 : SWIPE_AUDIO_SETTLE_DELAY_MS);
     },
-    [numTracks, tracks, onTrackSelect, onActiveCardChange, onLoadMore, cancelPendingAudioSwitch]
+    [cancelPendingAudioSwitch, checkBidirectionalBuffer, prefetchNeighborhoodArtwork, settledVirtualSV]
   );
 
   const handleSettleRef = useRef(handleSettle);
   handleSettleRef.current = handleSettle;
 
   const onSettleFromWorklet = useCallback((targetInt: number) => {
-    handleSettleRef.current(targetInt);
+    handleSettleRef.current(targetInt, { fromTap: false });
   }, []);
 
   const onBeginDragJS = useCallback(() => {
     cancelPendingAudioSwitch();
   }, [cancelPendingAudioSwitch]);
 
+  // Anchor-preserving sync whenever `tracks` or `originOffset` updates:
+  // Because `cardVirtualPos = i - originOffset` never shifts for prepended left tracks or appended right tracks,
+  // active swipe springs stay untouched and there is ZERO card jump!
   useEffect(() => {
-    if (numTracks > 0 && settledIndexRef.current >= numTracks - PREFETCH_AHEAD_THRESHOLD && onLoadMore) {
-      onLoadMore();
+    if (numTracks === 0) {
+      focusedTrackIdRef.current = null;
+      return;
     }
-  }, [numTracks, onLoadMore]);
+
+    const activeAudio = useAudioStore.getState().currentTrack;
+    const anchorId = focusedTrackIdRef.current || activeAudio?.videoId || null;
+
+    let resolvedArrayIdx = originOffset;
+    if (anchorId) {
+      const found = tracks.findIndex((t) => t.videoId === anchorId);
+      if (found !== -1) {
+        resolvedArrayIdx = found;
+      } else if (activeAudio?.videoId) {
+        const playingFound = tracks.findIndex((t) => t.videoId === activeAudio.videoId);
+        if (playingFound !== -1) resolvedArrayIdx = playingFound;
+      }
+    }
+
+    const clampedArrayIdx = Math.max(0, Math.min(numTracks - 1, resolvedArrayIdx));
+    const resolvedVPos = clampedArrayIdx - originOffset;
+    const resolvedTrack = tracks[clampedArrayIdx];
+    if (resolvedTrack?.videoId) {
+      focusedTrackIdRef.current = resolvedTrack.videoId;
+    }
+
+    if (resolvedVPos !== settledVirtualRef.current) {
+      settledVirtualRef.current = resolvedVPos;
+      settledVirtualSV.value = resolvedVPos;
+      virtualIndex.value = resolvedVPos;
+      setSettledVirtualPos(resolvedVPos);
+    }
+
+    prefetchNeighborhoodArtwork(clampedArrayIdx, tracks);
+    checkBidirectionalBuffer(resolvedVPos, numTracks, originOffset);
+  }, [
+    tracks,
+    numTracks,
+    originOffset,
+    settledVirtualSV,
+    virtualIndex,
+    prefetchNeighborhoodArtwork,
+    checkBidirectionalBuffer,
+  ]);
 
   // Follow external track changes cleanly without subscribing whole component to currentTrack renders
   useEffect(() => {
@@ -217,36 +379,49 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
       }
       const list = tracksRef.current;
       const found = list.findIndex((t) => t.videoId === nextVid);
-      if (found !== -1 && found !== settledIndexRef.current) {
-        settledIndexRef.current = found;
-        setSettledIndex(found);
-        virtualIndex.value = withSpring(found, CAROUSEL_SPRING);
+      if (found !== -1) {
+        const targetVPos = found - originOffsetRef.current;
+        focusedTrackIdRef.current = nextVid;
+        if (targetVPos !== settledVirtualRef.current) {
+          settledVirtualRef.current = targetVPos;
+          settledVirtualSV.value = targetVPos;
+          setSettledVirtualPos(targetVPos);
+          virtualIndex.value = withSpring(targetVPos, CAROUSEL_SPRING);
+        }
       }
     });
     return unsub;
-  }, [virtualIndex]);
+  }, [virtualIndex, settledVirtualSV]);
 
+  // Gesture uses SharedValues & refs so it NEVER rebuilds mid-swipe when `tracks` expands
   const panGesture = useMemo(() => {
     return Gesture.Pan()
       .maxPointers(1)
-      .activeOffsetX([-5, 5])
-      .failOffsetY([-42, 42])
+      .activeOffsetX([-14, 14])
+      .failOffsetY([-18, 18])
       .onBegin(() => {
         'worklet';
+        hasActivatedPan.value = false;
         didSettleInEnd.value = false;
+      })
+      .onStart(() => {
+        'worklet';
+        hasActivatedPan.value = true;
         cancelAnimation(virtualIndex);
         dragStartVirtual.value = virtualIndex.value;
         runOnJS(onBeginDragJS)();
       })
       .onUpdate((e) => {
         'worklet';
-        if (numTracks <= 1) return;
+        const count = numTracksSV.value;
+        if (count <= 1) return;
+        const minV = minVirtualSV.value;
+        const maxV = maxVirtualSV.value;
         const raw = dragStartVirtual.value - e.translationX / dragUnitPx;
-        const maxIdx = numTracks - 1;
-        if (raw < 0) {
-          virtualIndex.value = raw * 0.28;
-        } else if (raw > maxIdx) {
-          virtualIndex.value = maxIdx + (raw - maxIdx) * 0.28;
+        if (raw < minV) {
+          virtualIndex.value = minV + (raw - minV) * 0.28;
+        } else if (raw > maxV) {
+          virtualIndex.value = maxV + (raw - maxV) * 0.28;
         } else {
           virtualIndex.value = raw;
         }
@@ -254,23 +429,26 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
       .onEnd((e) => {
         'worklet';
         didSettleInEnd.value = true;
-        if (numTracks <= 1) {
+        const count = numTracksSV.value;
+        const minV = minVirtualSV.value;
+        const maxV = maxVirtualSV.value;
+        if (count <= 1) {
           virtualIndex.value = withSpring(0, CAROUSEL_SPRING);
           return;
         }
 
-        const startInt = clampIndex(Math.round(dragStartVirtual.value), numTracks);
-        const velocityFactor = isLandscapeSV.value > 0.5 ? 0.16 : 0.12;
+        const startInt = clampVirtual(Math.round(dragStartVirtual.value), minV, maxV);
+        const velocityFactor = isLandscapeSV.value > 0.5 ? 0.18 : 0.12;
         const rawProjected = virtualIndex.value - (e.velocityX / dragUnitPx) * velocityFactor;
-        const maxDelta = isLandscapeSV.value > 0.5 ? 4 : 2;
+        const maxDelta = isLandscapeSV.value > 0.5 ? 6 : 3;
         const delta = Math.max(-maxDelta, Math.min(maxDelta, Math.round(rawProjected - startInt)));
-        let targetInt = clampIndex(startInt + delta, numTracks);
+        let targetInt = clampVirtual(startInt + delta, minV, maxV);
 
         if (targetInt === startInt) {
-          if (e.translationX < -16 || e.velocityX < -140) {
-            targetInt = clampIndex(startInt + 1, numTracks);
-          } else if (e.translationX > 16 || e.velocityX > 140) {
-            targetInt = clampIndex(startInt - 1, numTracks);
+          if (e.translationX < -18 || e.velocityX < -160) {
+            targetInt = clampVirtual(startInt + 1, minV, maxV);
+          } else if (e.translationX > 18 || e.velocityX > 160) {
+            targetInt = clampVirtual(startInt - 1, minV, maxV);
           }
         }
 
@@ -278,34 +456,62 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
           ...CAROUSEL_SPRING,
           velocity: -e.velocityX / dragUnitPx,
         });
-        runOnJS(onSettleFromWorklet)(targetInt);
+
+        if (targetInt !== startInt || Math.abs(e.translationX) >= 18) {
+          runOnJS(onSettleFromWorklet)(targetInt);
+        }
       })
       .onFinalize(() => {
         'worklet';
-        if (!didSettleInEnd.value && numTracks > 0) {
-          const fallbackInt = clampIndex(Math.round(virtualIndex.value), numTracks);
-          virtualIndex.value = withSpring(fallbackInt, CAROUSEL_SPRING);
-          runOnJS(onSettleFromWorklet)(fallbackInt);
+        const count = numTracksSV.value;
+        const minV = minVirtualSV.value;
+        const maxV = maxVirtualSV.value;
+        if (!didSettleInEnd.value && count > 0) {
+          if (hasActivatedPan.value) {
+            const startInt = clampVirtual(Math.round(dragStartVirtual.value), minV, maxV);
+            const fallbackInt = clampVirtual(Math.round(virtualIndex.value), minV, maxV);
+            virtualIndex.value = withSpring(fallbackInt, CAROUSEL_SPRING);
+            if (fallbackInt !== startInt) {
+              runOnJS(onSettleFromWorklet)(fallbackInt);
+            }
+          } else {
+            virtualIndex.value = withSpring(
+              clampVirtual(settledVirtualSV.value, minV, maxV),
+              CAROUSEL_SPRING
+            );
+          }
         }
+        hasActivatedPan.value = false;
       });
   }, [
-    numTracks,
     dragUnitPx,
     onSettleFromWorklet,
     onBeginDragJS,
     virtualIndex,
     dragStartVirtual,
+    settledVirtualSV,
+    minVirtualSV,
+    maxVirtualSV,
+    numTracksSV,
+    hasActivatedPan,
     didSettleInEnd,
     isLandscapeSV,
   ]);
 
   const handleCardTap = useCallback(
     (targetVirtualPos: number) => {
-      if (numTracks === 0) return;
-      const clampedIdx = Math.max(0, Math.min(numTracks - 1, targetVirtualPos));
+      const currentTracks = tracksRef.current;
+      const curOrigin = originOffsetRef.current;
+      const count = currentTracks.length;
+      if (count === 0) return;
+
+      const minV = -curOrigin;
+      const maxV = count - 1 - curOrigin;
+      const clampedVPos = Math.max(minV, Math.min(maxV, targetVirtualPos));
+      const arrayIdx = clampedVPos + curOrigin;
       const currentCameraInt = Math.round(virtualIndex.value);
-      const isCenter = currentCameraInt === clampedIdx;
-      const tappedTrack = tracks[clampedIdx];
+      const isCenter = currentCameraInt === clampedVPos;
+      const tappedTrack = currentTracks[arrayIdx];
       if (!tappedTrack) return;
 
       cancelPendingAudioSwitch();
@@ -315,16 +521,16 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
         const audioState = useAudioStore.getState();
         if (audioState.currentTrack?.videoId !== tappedTrack.videoId || !audioState.isPlaying) {
           lastSelfSelectedIdRef.current = tappedTrack.videoId || null;
-          playTrack(tappedTrack, tracks, clampedIdx, 'Dashboard');
+          playTrack(tappedTrack, currentTracks, arrayIdx, 'Dashboard');
         }
         setPlayerModalVisible(true);
       } else {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-        virtualIndex.value = withSpring(clampedIdx, CAROUSEL_SPRING);
-        handleSettle(clampedIdx);
+        virtualIndex.value = withSpring(clampedVPos, CAROUSEL_SPRING);
+        handleSettleRef.current(clampedVPos, { fromTap: true });
       }
     },
-    [cancelPendingAudioSwitch, handleSettle, numTracks, playTrack, setPlayerModalVisible, tracks, virtualIndex]
+    [cancelPendingAudioSwitch, playTrack, setPlayerModalVisible, virtualIndex]
   );
 
   const pooledCards = useMemo(() => {
@@ -332,39 +538,55 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
     if (numTracks === 1) {
       return [{
         poolKey: 'slot-pool-0',
-        cardVirtualPos: 0,
+        cardVirtualPos: -originOffset,
         track: tracks[0],
         isCenter: true,
         isNearCenter: true,
       }];
     }
 
-    const items = SLOT_OFFSETS.map((offset) => {
-      const cardVirtualPos = settledIndex + offset;
-      if (cardVirtualPos < 0 || cardVirtualPos >= numTracks) return null;
-      const poolIdx = wrapCircularIndex(cardVirtualPos, SLOT_POOL_SIZE);
-      return {
-        poolKey: `slot-pool-${poolIdx}`,
-        cardVirtualPos,
-        track: tracks[cardVirtualPos],
-        isCenter: offset === 0,
-        isNearCenter: Math.abs(offset) <= 1,
-      };
-    }).filter((item): item is NonNullable<typeof item> => Boolean(item && item.track));
+    const offsets = isLandscape ? LANDSCAPE_OFFSETS : PORTRAIT_OFFSETS;
+    const items = offsets
+      .map((offset) => {
+        const cardVirtualPos = settledVirtualPos + offset;
+        const arrayIdx = cardVirtualPos + originOffset;
+        if (arrayIdx < 0 || arrayIdx >= numTracks) return null;
+        const poolIdx = wrapCircularIndex(cardVirtualPos, SLOT_POOL_SIZE);
+        return {
+          poolKey: `slot-pool-${poolIdx}`,
+          cardVirtualPos,
+          track: tracks[arrayIdx],
+          isCenter: offset === 0,
+          isNearCenter: Math.abs(offset) <= 1,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item && item.track));
 
     items.sort((a, b) => a.poolKey.localeCompare(b.poolKey));
     return items;
-  }, [numTracks, settledIndex, tracks]);
+  }, [numTracks, originOffset, settledVirtualPos, tracks, isLandscape]);
 
   if (numTracks === 0) return null;
 
   return (
-    <View style={styles.rootWrapper}>
+    <View
+      style={[
+        styles.rootWrapper,
+        isLandscape && {
+          height: landscapeStageHeight,
+          paddingTop: landscapeStagePaddingTop,
+          justifyContent: 'flex-start',
+        },
+      ]}
+    >
       <GestureDetector gesture={panGesture}>
         <View
           style={[
             styles.carouselContainer,
-            { width: windowWidth, height: cardHeight + (isLandscape ? 12 : 16) },
+            {
+              width: windowWidth,
+              height: cardHeight + (isLandscape ? 8 : 16),
+            },
           ]}
         >
           {pooledCards.map((item) => (

@@ -57,6 +57,8 @@ export const HomeArtistsRail: React.FC<HomeArtistsRailProps> = memo(
                 uri={avatarUri}
                 style={styles.avatarImage}
                 borderRadius={50}
+                priority="normal"
+                allowDownscaling
                 fallbackIcon="person"
                 fallbackIconSize={30}
                 recyclingKey={`home-artist-${item.name}`}

@@ -21,6 +21,7 @@ import { HomeAmbientStage } from '../features/home/components/HomeAmbientStage';
 import { HomeHeroStage } from '../features/home/components/HomeHeroStage';
 import { HomeQuickPicksContainer } from '../features/home/components/HomeQuickPicksContainer';
 import { HomeEditorialRails } from '../features/home/components/HomeEditorialRails';
+import { AlbumsForYouModal } from '../features/home/components/AlbumsForYouModal';
 import { useHomeRadioQueue } from '../features/home/hooks/useHomeRadioQueue';
 import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
 import { LiquidTabHeader } from '../components/LiquidTabHeader';
@@ -31,7 +32,6 @@ import { useLanguageStore } from '../store/useLanguageStore';
 import { useAuth } from '../providers/AuthProvider';
 import {
   learnFromSignal,
-  type HomeArtistRecommendation,
   type HomeMixCollection,
 } from '../services/recommendation';
 import type { ArtistAlbumItem } from '../services/youtubeMusicService';
@@ -138,13 +138,15 @@ export const DashboardScreen: React.FC = () => {
   const isAr = useLanguageStore((s) => s.language) === 'ar';
 
   const [isDeferredReady, setIsDeferredReady] = useState(false);
+  const [isEditorialReady, setIsEditorialReady] = useState(false);
+  const [albumsWindowVisible, setAlbumsWindowVisible] = useState(false);
 
   const {
     tracks,
+    originOffset,
     dashboardFeed,
     selectedMood,
     refreshing,
-    refreshTrigger,
     onRefresh,
     handleActiveCardChange,
     handleSelectCarouselTrack,
@@ -153,10 +155,32 @@ export const DashboardScreen: React.FC = () => {
   } = useHomeRadioQueue();
 
   useEffect(() => {
-    const timer = setTimeout(() => {
+    const timer1 = setTimeout(() => {
       startTransition(() => setIsDeferredReady(true));
-    }, 60);
-    return () => clearTimeout(timer);
+    }, 50);
+    const timer2 = setTimeout(() => {
+      startTransition(() => setIsEditorialReady(true));
+    }, 140);
+    const handleOpenAlbumsWindow = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setAlbumsWindowVisible(true);
+  }, []);
+
+  const albumsModalSeedArtists = useMemo(() => {
+    const set = new Set<string>();
+    (dashboardFeed?.albums || []).forEach((a) => {
+      if (a?.artist) set.add(a.artist);
+    });
+    tracks.slice(0, 6).forEach((t) => {
+      if (t?.artist) set.add(t.artist);
+    });
+    return Array.from(set);
+  }, [dashboardFeed?.albums, tracks]);
+
+  return () => {
+      clearTimeout(timer1);
+      clearTimeout(timer2);
+    };
   }, []);
 
   const offlineQueue = useMemo(
@@ -240,25 +264,21 @@ export const DashboardScreen: React.FC = () => {
     [navigation, user?.id]
   );
 
-  const handleOpenArtist = useCallback(
-    (artist: HomeArtistRecommendation) => {
-      learnFromSignal(
-        user?.id,
-        { artistName: artist.name },
-        'artist_visit'
-      ).catch(() => {});
-      navigation.navigate('ArtistDetail', {
-        artistName: artist.name,
-        artistId: artist.channelId,
-        artist: {
-          name: artist.name,
-          avatar: artist.avatar,
-          channelId: artist.channelId,
-        },
-      });
-    },
-    [navigation, user?.id]
-  );
+  const handleOpenAlbumsWindow = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setAlbumsWindowVisible(true);
+  }, []);
+
+  const albumsModalSeedArtists = useMemo(() => {
+    const set = new Set<string>();
+    (dashboardFeed?.albums || []).forEach((a) => {
+      if (a?.artist) set.add(a.artist);
+    });
+    tracks.slice(0, 6).forEach((t) => {
+      if (t?.artist) set.add(t.artist);
+    });
+    return Array.from(set);
+  }, [dashboardFeed?.albums, tracks]);
 
   return (
     <View style={styles.container}>
@@ -273,12 +293,11 @@ export const DashboardScreen: React.FC = () => {
           onScroll={onDockScroll}
           directionalLockEnabled
           contentInsetAdjustmentBehavior="never"
-          removeClippedSubviews
           contentContainerStyle={[
             styles.scrollContent,
             {
               flexGrow: 1,
-              paddingTop: isLandscape ? 6 : 12,
+              paddingTop: isLandscape ? 0 : 12,
               paddingBottom: isLandscape
                 ? Math.max(miniPlayerBottomGap, 24)
                 : Math.max(miniPlayerBottomGap + 18, 36),
@@ -333,6 +352,8 @@ export const DashboardScreen: React.FC = () => {
             <>
               <HomeHeroStage
                 tracks={tracks}
+                originOffset={originOffset}
+                isRefreshing={refreshing}
                 onActiveCardChange={handleActiveCardChange}
                 onTrackSelect={handleSelectCarouselTrack}
                 onLoadMore={handleLoadMoreTracks}
@@ -375,29 +396,39 @@ export const DashboardScreen: React.FC = () => {
                   <HomeQuickPicksContainer
                     initialTracks={dashboardFeed.quickPicks}
                     fallbackPool={tracks}
+                    explorePool={dashboardFeed.exploreTracks}
                     userId={user?.id || null}
                     youtubeProfile={youtubeProfile}
                     selectedMood={selectedMood}
-                    refreshTrigger={refreshTrigger}
                     isAr={isAr}
                     onPlayTrack={handlePlaySectionTrack}
                   />
 
-                  <HomeEditorialRails
-                    feed={dashboardFeed}
-                    isAr={isAr}
-                    onOpenMix={handleOpenMix}
-                    onPlayMix={handlePlayMix}
-                    onOpenCollection={handleOpenCollection}
-                    onOpenArtist={handleOpenArtist}
-                    onPlayVideo={handlePlaySectionTrack}
-                  />
+                  {isEditorialReady ? (
+                    <HomeEditorialRails
+                      feed={dashboardFeed}
+                      isAr={isAr}
+                      onOpenMix={handleOpenMix}
+                      onPlayMix={handlePlayMix}
+                      onOpenCollection={handleOpenCollection}
+                      onOpenAlbumsWindow={handleOpenAlbumsWindow}
+                    />
+                  ) : null}
                 </>
               ) : null}
             </>
           )}
         </ScrollView>
       </RotationMotionContainer>
+
+      <AlbumsForYouModal
+        visible={albumsWindowVisible}
+        albums={dashboardFeed?.albums || []}
+        seedArtists={albumsModalSeedArtists}
+        isAr={isAr}
+        onClose={() => setAlbumsWindowVisible(false)}
+        onSelectAlbum={handleOpenCollection}
+      />
     </View>
   );
 };

@@ -123,9 +123,10 @@ const highlights = customHighlightsRaw
   ? customHighlightsRaw.split('|').map((s) => s.trim()).filter(Boolean)
   : [
       commitTitle,
-      'تصميم Apple Music للرئيسية بسلاسة 120fps وفصل تام للـ Quick Picks',
-      '12 غلاف استوديو فريد لمختارات صُنع لك باللوغو الرسمي A7 Music',
-      'استرداد ذكي للأغلفة وخلفيات عالية الدقة لجميع القوائم والألبومات',
+      'خلفيات تفاعلية بأسلوب Apple Music مستخلصة من ألوان الغلاف في الوضعين النهاري والليلي',
+      'تفاعل كامل لشاشة مشغّل الموسيقى مع Light Mode وDark Mode بسلاسة وتباين عالٍ',
+      'تحسين Albums For You بفتح قائمة 20 ألبوم عند الضغط مع تحديث ذكي عبر النقر على Quick Picks',
+      'تثبيت استقرار الرئيسية وسحب الكاروسيل مع الحفاظ على حالة التشغيل والوضع العرضي',
     ];
 
 const updateId = deterministicUuid(`${runtimeVersion}:${bundleHash}:${nowIso}`);

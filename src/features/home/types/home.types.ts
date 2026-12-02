@@ -7,9 +7,11 @@ export interface HomeTrack extends Track {
 
 export interface CoverFlowMusicCarouselProps {
   tracks: Track[];
+  originOffset?: number;
+  isRefreshing?: boolean;
   onTrackSelect?: (track: Track) => void;
   onActiveCardChange?: (track: Track) => void;
-  onLoadMore?: () => void;
+  onLoadMore?: (direction?: 'left' | 'right', activeVirtualPos?: number) => void;
 }
 
 export interface LiquidGlassDiscCardProps {

@@ -241,7 +241,7 @@ export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
         ) : (
           <Image
             source={{ uri: currentUri }}
-            recyclingKey={`${recyclingKey || currentUri}-tier-${tierIndex}`}
+            recyclingKey={recyclingKey || currentUri}
             style={StyleSheet.absoluteFill}
             contentFit={contentFit}
             priority={priority}
@@ -254,18 +254,26 @@ export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
       </View>
     );
   },
-  (prev, next) =>
-    prev.uri === next.uri &&
-    prev.source === next.source &&
-    prev.title === next.title &&
-    prev.artist === next.artist &&
-    prev.videoId === next.videoId &&
-    prev.mediaType === next.mediaType &&
-    prev.borderRadius === next.borderRadius &&
-    prev.contentFit === next.contentFit &&
-    prev.recyclingKey === next.recyclingKey &&
-    prev.allowDownscaling === next.allowDownscaling &&
-    prev.isDark === next.isDark
+  (prev, next) => {
+    const prevFirst = Array.isArray(prev.source) ? prev.source[0]?.uri : prev.source?.uri ?? prev.source;
+    const nextFirst = Array.isArray(next.source) ? next.source[0]?.uri : next.source?.uri ?? next.source;
+    const prevLen = Array.isArray(prev.source) ? prev.source.length : 1;
+    const nextLen = Array.isArray(next.source) ? next.source.length : 1;
+    return (
+      prev.uri === next.uri &&
+      prevFirst === nextFirst &&
+      prevLen === nextLen &&
+      prev.title === next.title &&
+      prev.artist === next.artist &&
+      prev.videoId === next.videoId &&
+      prev.mediaType === next.mediaType &&
+      prev.borderRadius === next.borderRadius &&
+      prev.contentFit === next.contentFit &&
+      prev.recyclingKey === next.recyclingKey &&
+      prev.allowDownscaling === next.allowDownscaling &&
+      prev.isDark === next.isDark
+    );
+  }
 );
 
 const styles = StyleSheet.create({

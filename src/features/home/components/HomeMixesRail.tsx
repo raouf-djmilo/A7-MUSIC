@@ -84,11 +84,6 @@ export const HomeMixesRail: React.FC<HomeMixesRailProps> = memo(
       <View style={styles.section}>
         <HomeSectionHeader
           title={isAr ? 'مختارات صُمّمت لك' : 'Made For You'}
-          subtitle={
-            isAr
-              ? 'محطات متجددة بأغلفة ذكية تتطور مع ذوقك'
-              : 'Dynamic studio mixes tailored to your taste'
-          }
           isAr={isAr}
         />
 

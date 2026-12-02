@@ -751,7 +751,6 @@ const ALL_FRAMES_BRIDGE_SCRIPT = `
     if (!v || v.__A7Hooked) return;
     v.__A7Hooked = true;
     v.addEventListener('loadstart', function () {
-      window.__A7UserPaused = false;
       loadingGraceUntil = Date.now() + 2500;
     });
     var events = ['play', 'playing', 'pause', 'ended', 'loadedmetadata', 'canplay', 'durationchange', 'error'];
@@ -1432,7 +1431,8 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
       if (lastLoadedVideoIdRef.current !== targetId) {
         pendingSeekSecRef.current = null;
         const meta = buildTrackMeta(currentTrack);
-        loadVideoInEngine(targetId, startSec, !store.isUserPauseAction, meta);
+        const shouldAutoplay = store.isPlaying && !store.isUserPauseAction;
+        loadVideoInEngine(targetId, startSec, shouldAutoplay, meta);
       }
     }, [activeEngine, buildTrackMeta, currentTrack, loadVideoInEngine]);
 

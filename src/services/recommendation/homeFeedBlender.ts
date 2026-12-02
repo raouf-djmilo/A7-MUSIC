@@ -33,6 +33,16 @@ function pickRandom<T>(arr: T[]): T | undefined {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 
+function deterministicScoreOffset(videoId: string, cursor: number): number {
+  const input = `${videoId}::${cursor}`;
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 1000) / 1000;
+}
+
 /**
  * Picks a weighted-random distinct slice so reloads feel fresh while respecting user affinity.
  */
@@ -81,7 +91,11 @@ export function rankAndBlendHomeTracks(
   // Include ~20% familiar anchors from YouTube Likes / App Likes (Google or Guest) so Home feels personal
   const familiarAnchors = [...taste.familiarPool]
     .filter((t) => t?.videoId && !seenIds.has(t.videoId) && !taste.excludedVideoIds.has(t.videoId))
-    .sort(() => Math.random() - 0.5)
+    .sort(
+      (a, b) =>
+        deterministicScoreOffset(b.videoId, taste.horizonCursor) -
+        deterministicScoreOffset(a.videoId, taste.horizonCursor)
+    )
     .slice(0, taste.mode === 'google_youtube' ? 4 : 2);
 
   const combinedCandidates: Array<{ track: Track; baseBoost: number }> = [];
@@ -101,11 +115,11 @@ export function rankAndBlendHomeTracks(
   const scored: ScoredCandidate[] = combinedCandidates.map(({ track, baseBoost }) => {
     const artistKey = (cleanArtistName(track.artist || '') || 'artist').toLowerCase();
     const affinityWeight = taste.artistWeights[artistKey] || 0;
-    const jitter = Math.random() * 4.2;
+    const deterministicSpread = deterministicScoreOffset(track.videoId, taste.horizonCursor) * 2.8;
     return {
       track,
       artistKey,
-      score: baseBoost + Math.min(10, affinityWeight * 1.35) + jitter,
+      score: baseBoost + Math.min(10, affinityWeight * 1.35) + deterministicSpread,
     };
   });
 
@@ -134,7 +148,7 @@ export function rankAndBlendHomeTracks(
  */
 export async function generateHomeRecommendationBatch(
   taste: UnifiedTasteVector,
-  options?: { activeTrack?: Track | null; forceRefresh?: boolean }
+  options?: { activeTrack?: Track | null; forceRefresh?: boolean; skipHorizonIncrement?: boolean }
 ): Promise<HomeRecommendationBatch> {
   const existingInFlight = getInFlightHomeFetch(taste.scopeKey);
   if (existingInFlight) {
@@ -150,7 +164,7 @@ export async function generateHomeRecommendationBatch(
   }
 
   const runPromise = (async (): Promise<HomeRecommendationBatch> => {
-    if (options?.forceRefresh) {
+    if (options?.forceRefresh && !options?.skipHorizonIncrement) {
       incrementHorizonCursor(taste.scopeKey === 'guest' ? null : taste.scopeKey).catch(() => {});
     }
 

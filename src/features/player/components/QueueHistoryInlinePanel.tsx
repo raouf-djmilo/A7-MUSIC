@@ -10,6 +10,7 @@ import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useAudioStore, Track } from '../../../store/useAudioStore';
+import { useTheme } from '../../../theme/ThemeContext';
 import { cleanArtistName } from '../../../services/youtubeMusicService';
 import { getUniversalStudioArtworkSource } from '../../../utils/artworkHelper';
 
@@ -26,6 +27,15 @@ export interface QueueHistoryInlinePanelProps {
  */
 export const QueueHistoryInlinePanel: React.FC<QueueHistoryInlinePanelProps> = React.memo(
   ({ isAr, isLandscape = false, onTrackSelected }) => {
+    const { isDark } = useTheme();
+    const textPrimary = isDark ? '#FFFFFF' : '#0F172A';
+    const textRow = isDark ? 'rgba(255, 255, 255, 0.92)' : '#0F172A';
+    const textInactive = isDark ? 'rgba(255, 255, 255, 0.45)' : 'rgba(15, 23, 42, 0.45)';
+    const textMuted = isDark ? 'rgba(255, 255, 255, 0.56)' : 'rgba(15, 23, 42, 0.62)';
+    const textClear = isDark ? 'rgba(255, 255, 255, 0.78)' : 'rgba(15, 23, 42, 0.76)';
+    const thumbBg = isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.08)';
+    const emptyIconColor = isDark ? 'rgba(255, 255, 255, 0.36)' : 'rgba(15, 23, 42, 0.34)';
+
     const history = useAudioStore((s) => s.history);
     const queue = useAudioStore((s) => s.queue);
     const currentIndex = useAudioStore((s) => s.currentIndex);
@@ -94,8 +104,8 @@ export const QueueHistoryInlinePanel: React.FC<QueueHistoryInlinePanelProps> = R
                 style={[
                   styles.sectionTabText,
                   activeSection === 'history'
-                    ? styles.sectionTabActive
-                    : styles.sectionTabInactive,
+                    ? [styles.sectionTabActive, { color: textPrimary }]
+                    : [styles.sectionTabInactive, { color: textInactive }],
                 ]}
               >
                 {isAr ? 'السجل' : 'History'}
@@ -114,8 +124,8 @@ export const QueueHistoryInlinePanel: React.FC<QueueHistoryInlinePanelProps> = R
                 style={[
                   styles.sectionTabText,
                   activeSection === 'queue'
-                    ? styles.sectionTabActive
-                    : styles.sectionTabInactive,
+                    ? [styles.sectionTabActive, { color: textPrimary }]
+                    : [styles.sectionTabInactive, { color: textInactive }],
                 ]}
               >
                 {isAr ? 'التالي' : 'Playing Next'}
@@ -132,10 +142,10 @@ export const QueueHistoryInlinePanel: React.FC<QueueHistoryInlinePanelProps> = R
               }}
               hitSlop={{ top: 8, bottom: 8, left: 10, right: 6 }}
             >
-              <Text style={styles.clearBtnText}>{isAr ? 'مسح' : 'Clear'}</Text>
+              <Text style={[styles.clearBtnText, { color: textClear }]}>{isAr ? 'مسح' : 'Clear'}</Text>
             </TouchableOpacity>
           ) : (
-            <Text style={styles.countText}>{listData.length}</Text>
+            <Text style={[styles.countText, { color: textMuted }]}>{listData.length}</Text>
           )}
         </View>
 
@@ -149,9 +159,9 @@ export const QueueHistoryInlinePanel: React.FC<QueueHistoryInlinePanelProps> = R
               <Ionicons
                 name={activeSection === 'history' ? 'time-outline' : 'musical-notes-outline'}
                 size={28}
-                color="rgba(255, 255, 255, 0.36)"
+                color={emptyIconColor}
               />
-              <Text style={styles.emptyText}>
+              <Text style={[styles.emptyText, { color: textMuted }]}>
                 {activeSection === 'history'
                   ? isAr
                     ? 'السجل فارغ حالياً'
@@ -181,7 +191,7 @@ export const QueueHistoryInlinePanel: React.FC<QueueHistoryInlinePanelProps> = R
               >
                 <Image
                   source={artSrc}
-                  style={styles.trackThumb}
+                  style={[styles.trackThumb, { backgroundColor: thumbBg }]}
                   contentFit="cover"
                   cachePolicy="memory-disk"
                 />
@@ -189,7 +199,8 @@ export const QueueHistoryInlinePanel: React.FC<QueueHistoryInlinePanelProps> = R
                   <Text
                     style={[
                       styles.trackTitle,
-                      isPlayingThis && styles.trackTitleActive,
+                      { color: textRow },
+                      isPlayingThis && [styles.trackTitleActive, { color: textPrimary }],
                       { textAlign: isAr ? 'right' : 'left' },
                     ]}
                     numberOfLines={1}
@@ -199,7 +210,7 @@ export const QueueHistoryInlinePanel: React.FC<QueueHistoryInlinePanelProps> = R
                   <Text
                     style={[
                       styles.trackArtist,
-                      { textAlign: isAr ? 'right' : 'left' },
+                      { color: textMuted, textAlign: isAr ? 'right' : 'left' },
                     ]}
                     numberOfLines={1}
                   >
@@ -207,7 +218,7 @@ export const QueueHistoryInlinePanel: React.FC<QueueHistoryInlinePanelProps> = R
                   </Text>
                 </View>
                 {isPlayingThis && (
-                  <Ionicons name="volume-high" size={16} color="rgba(255, 255, 255, 0.85)" />
+                  <Ionicons name="volume-high" size={16} color={textPrimary} />
                 )}
               </TouchableOpacity>
             );

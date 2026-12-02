@@ -23,6 +23,8 @@ interface CachedArtistPortraitEntry {
 
 const artistPortraitMemory = new Map<string, CachedArtistPortraitEntry>();
 const inFlightPortraitLookups = new Map<string, Promise<string | null>>();
+const failedPortraitLookups = new Map<string, number>();
+const PORTRAIT_MISS_TTL_MS = 15 * 60 * 1000;
 let cacheHydrated = false;
 let persistTimeout: ReturnType<typeof setTimeout> | null = null;
 
@@ -200,6 +202,11 @@ export async function resolveArtistPortraitForCoverAsync(
   if (syncHit) return syncHit;
 
   const key = clean.toLowerCase();
+  const failedAt = failedPortraitLookups.get(key);
+  if (failedAt && Date.now() - failedAt < PORTRAIT_MISS_TTL_MS) {
+    return null;
+  }
+
   const inFlight = inFlightPortraitLookups.get(key);
   if (inFlight) return inFlight;
 
@@ -219,6 +226,7 @@ export async function resolveArtistPortraitForCoverAsync(
     } catch {
       // Fall back smoothly to gradient mesh cover
     }
+    failedPortraitLookups.set(key, Date.now());
     return null;
   })();
 

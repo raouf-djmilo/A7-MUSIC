@@ -1,7 +1,10 @@
 import type { Track } from '../../store/useAudioStore';
 import { buildUnifiedTasteVector } from './tasteAggregator';
 import { generateHomeRecommendationBatch, rankAndBlendHomeTracks } from './homeFeedBlender';
-import { generateHomeDashboardFeed } from './homeDashboardEngine';
+import {
+  fetchExtendedAlbumsForYou,
+  generateHomeDashboardFeed,
+} from './homeDashboardEngine';
 import {
   clearQuickPicksCache,
   generateReactiveQuickPicks,
@@ -40,7 +43,10 @@ import type {
 export * from './types';
 export { buildUnifiedTasteVector } from './tasteAggregator';
 export { generateHomeRecommendationBatch, rankAndBlendHomeTracks } from './homeFeedBlender';
-export { generateHomeDashboardFeed } from './homeDashboardEngine';
+export {
+  fetchExtendedAlbumsForYou,
+  generateHomeDashboardFeed,
+} from './homeDashboardEngine';
 export {
   buildMixCoverSpec,
   cacheArtistPortrait,
@@ -52,6 +58,7 @@ export {
   clearQuickPicksCache,
   generateReactiveQuickPicks,
   getCachedReactiveQuickPicksSync,
+  seedQuickPicksPool,
 } from './quickPicksEngine';
 export {
   clearDeepTasteGraph,

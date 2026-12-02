@@ -166,7 +166,7 @@ export async function getLearnedTasteProfile(): Promise<UserLearnedTasteProfile>
         }
       }
     } catch (e) {
-      console.warn('[InfiniteRadio] Failed to read learned taste:', e);
+      if (__DEV__) console.warn('[InfiniteRadio] Failed to read learned taste:', e);
     }
   }
 
@@ -252,7 +252,7 @@ export async function recordUserSignal(
     inMemoryTasteCache = profile;
     await AsyncStorage.setItem(getScopedTasteCacheKey(), JSON.stringify(profile));
   } catch (e) {
-    console.warn('[InfiniteRadio] Failed to record user signal:', e);
+    if (__DEV__) console.warn('[InfiniteRadio] Failed to record user signal:', e);
   }
 }
 
@@ -427,7 +427,7 @@ export async function getCachedInfiniteRadio(): Promise<Track[] | null> {
       return parsed;
     }
   } catch (e) {
-    console.warn('[InfiniteRadio] Failed to load cache:', e);
+    if (__DEV__) console.warn('[InfiniteRadio] Failed to load cache:', e);
   }
   return null;
 }
@@ -440,7 +440,7 @@ export async function saveCachedInfiniteRadio(tracks: Track[]): Promise<void> {
       JSON.stringify(tracks.slice(0, 30))
     );
   } catch (e) {
-    console.warn('[InfiniteRadio] Failed to write cache:', e);
+    if (__DEV__) console.warn('[InfiniteRadio] Failed to write cache:', e);
   }
 }
 
@@ -489,7 +489,7 @@ export async function fetchInitialInfiniteRadio(
       return batch.tracks;
     }
   } catch (e) {
-    console.warn('[InfiniteRadio] Initial fetch error:', e);
+    if (__DEV__) console.warn('[InfiniteRadio] Initial fetch error:', e);
   }
 
   return [];
@@ -605,7 +605,7 @@ async function fillWarmPrefetchBuffer(
         localSeen.add(t.videoId);
         combinedRaw.push({
           ...t,
-          thumbnail: getUniversalStudioArtwork(t.thumbnail, t.title, t.artist),
+          thumbnail: getUniversalStudioArtwork(t.thumbnail, t.title, t.artist, t.videoId),
           artistAvatar: t.artistAvatar || getUniversalArtistAvatar(null, t.artist),
         });
       }
@@ -616,12 +616,12 @@ async function fillWarmPrefetchBuffer(
           if (r.videoId) sessionSeenVideoIds.add(r.videoId);
         }
         warmPrefetchBuffer.push(...ranked);
-        if (warmPrefetchBuffer.length > 36) {
-          warmPrefetchBuffer = warmPrefetchBuffer.slice(0, 36);
+        if (warmPrefetchBuffer.length > 44) {
+          warmPrefetchBuffer = warmPrefetchBuffer.slice(0, 44);
         }
       }
     } catch (err) {
-      console.warn('[InfiniteRadio] Warm prefetch error:', err);
+      if (__DEV__) console.warn('[InfiniteRadio] Warm prefetch error:', err);
     } finally {
       warmPrefetchInFlight = null;
     }
@@ -631,48 +631,77 @@ async function fillWarmPrefetchBuffer(
 }
 
 /**
- * 🔄 Infinite Swiping Batch Fetcher:
- * Serves instantly from the warm lookahead buffer when ready, while silently refilling in background.
- * Guarantees smooth, zero-drop forward discovery with personalized diversity.
+ * ⚡ Synchronous 0ms drain from the warm predictive lookahead buffer.
+ * Silently schedules background refill whenever inventory drops below 22 tracks.
  */
-export async function fetchInfiniteRadioNextBatch(
-  activeTrack: Track,
+export function takeFromWarmBufferSync(
   existingIds: Set<string>,
+  count: number = 10,
+  seedTrack?: Track | null,
   vibe?: MusicVibeCategory
-): Promise<Track[]> {
+): Track[] {
   for (const id of existingIds) {
     sessionSeenVideoIds.add(id);
   }
 
-  // Drain up to 10 unseen tracks from warm lookahead buffer in 0ms
-  const takeFromBuffer = (): Track[] => {
-    const picked: Track[] = [];
-    const remaining: Track[] = [];
-    for (const item of warmPrefetchBuffer) {
-      if (picked.length < 10 && item.videoId && !existingIds.has(item.videoId)) {
-        existingIds.add(item.videoId);
-        picked.push(item);
-      } else if (item.videoId && !existingIds.has(item.videoId)) {
-        remaining.push(item);
-      }
+  const picked: Track[] = [];
+  const remaining: Track[] = [];
+  for (const item of warmPrefetchBuffer) {
+    if (picked.length < count && item.videoId && !existingIds.has(item.videoId)) {
+      existingIds.add(item.videoId);
+      picked.push(item);
+    } else if (item.videoId && !existingIds.has(item.videoId)) {
+      remaining.push(item);
     }
-    warmPrefetchBuffer = remaining;
-    return picked;
-  };
+  }
+  warmPrefetchBuffer = remaining;
 
-  const instant = takeFromBuffer();
-  if (instant.length >= 6) {
-    // Refill lookahead silently for the next swipe burst
-    void fillWarmPrefetchBuffer(activeTrack, existingIds, vibe);
+  if (warmPrefetchBuffer.length < 22 && seedTrack?.videoId) {
+    void fillWarmPrefetchBuffer(seedTrack, existingIds, vibe);
+  }
+  return picked;
+}
+
+/**
+ * 🚀 Proactively stocks the ±10 swipe buffer in the background so rapid left/right
+ * swiping drains from RAM in 0ms without hitting network loading stalls.
+ */
+export function prewarmInfiniteRadioBuffer(
+  seedTrack?: Track | null,
+  existingIds?: Set<string>,
+  vibe?: MusicVibeCategory
+): void {
+  if (!seedTrack?.videoId) return;
+  if (warmPrefetchBuffer.length >= 22) return;
+  const ids = existingIds ? new Set(existingIds) : new Set<string>([seedTrack.videoId]);
+  for (const id of ids) {
+    sessionSeenVideoIds.add(id);
+  }
+  void fillWarmPrefetchBuffer(seedTrack, ids, vibe);
+}
+
+/**
+ * 🔄 Infinite Swiping Batch Fetcher:
+ * Serves instantly from the warm lookahead buffer when ready, while silently refilling in background.
+ * Guarantees smooth, zero-drop discovery in both directions with personalized diversity.
+ */
+export async function fetchInfiniteRadioNextBatch(
+  activeTrack: Track,
+  existingIds: Set<string>,
+  vibe?: MusicVibeCategory,
+  count: number = 10
+): Promise<Track[]> {
+  const instant = takeFromWarmBufferSync(existingIds, count, activeTrack, vibe);
+  if (instant.length >= Math.min(6, count)) {
     return instant;
   }
 
   await fillWarmPrefetchBuffer(activeTrack, existingIds, vibe);
-  const afterFetch = [...instant, ...takeFromBuffer()];
-  if (warmPrefetchBuffer.length < 10) {
+  const more = takeFromWarmBufferSync(existingIds, count - instant.length, activeTrack, vibe);
+  if (warmPrefetchBuffer.length < 20) {
     void fillWarmPrefetchBuffer(activeTrack, existingIds, vibe);
   }
-  return afterFetch;
+  return [...instant, ...more];
 }
 
 /**
@@ -752,7 +781,7 @@ export async function fetchContextAwareNextBatch(
       if (newTracks.length >= 10) break;
     }
   } catch (err) {
-    console.warn('[InfiniteRadio] Context-aware batch fetch error:', err);
+    if (__DEV__) console.warn('[InfiniteRadio] Context-aware batch fetch error:', err);
   }
 
   return newTracks;

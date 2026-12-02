@@ -5,7 +5,6 @@ import {
   FlatList,
   TouchableOpacity,
   StyleSheet,
-  ActivityIndicator,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -40,10 +39,113 @@ const QuickPickPlayingBadge = memo(({ videoId, isDark }: { videoId: string; isDa
   );
 });
 
+interface QuickPickRowProps {
+  track: Track;
+  globalIdx: number;
+  showDivider: boolean;
+  isDark: boolean;
+  isAr: boolean;
+  textPrimary: string;
+  textSecondary: string;
+  onSelect: (track: Track, index: number) => void;
+}
+
+const QuickPickRow: React.FC<QuickPickRowProps> = memo(
+  ({
+    track,
+    globalIdx,
+    showDivider,
+    isDark,
+    isAr,
+    textPrimary,
+    textSecondary,
+    onSelect,
+  }) => {
+    const source = useMemo(
+      () =>
+        getUniversalStudioArtworkSource(
+          track.thumbnail,
+          track.title,
+          track.artist,
+          track.videoId,
+          { preferMaxRes: false }
+        ),
+      [track.thumbnail, track.title, track.artist, track.videoId]
+    );
+
+    const rowDirection = isAr ? 'row-reverse' : 'row';
+    const textAlign = isAr ? 'right' : 'left';
+    const writingDirection = isAr ? 'rtl' : 'ltr';
+    const cleanTitle = useMemo(() => cleanCardText(track.title), [track.title]);
+    const cleanArtist = useMemo(() => cleanCardText(track.artist), [track.artist]);
+
+    const handlePress = useCallback(() => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      onSelect(track, globalIdx);
+    }, [track, globalIdx, onSelect]);
+
+    return (
+      <TouchableOpacity
+        activeOpacity={0.78}
+        onPress={handlePress}
+        style={[
+          styles.rowItem,
+          {
+            flexDirection: rowDirection,
+            borderBottomWidth: showDivider ? StyleSheet.hairlineWidth : 0,
+            borderBottomColor: isDark
+              ? 'rgba(255,255,255,0.10)'
+              : 'rgba(15,23,42,0.07)',
+          },
+        ]}
+      >
+        <CachedArtwork
+          source={source}
+          uri={track.thumbnail}
+          title={cleanTitle}
+          artist={track.artist}
+          videoId={track.videoId}
+          style={styles.thumb}
+          borderRadius={6}
+          priority="normal"
+          allowDownscaling
+          recyclingKey={track.videoId}
+        />
+        <View
+          style={[
+            styles.rowMeta,
+            { alignItems: isAr ? 'flex-end' : 'flex-start' },
+          ]}
+        >
+          <Text
+            style={[
+              styles.rowTitle,
+              { color: textPrimary, textAlign, writingDirection },
+            ]}
+            numberOfLines={1}
+          >
+            {cleanTitle}
+          </Text>
+          <Text
+            style={[
+              styles.rowArtist,
+              { color: textSecondary, textAlign, writingDirection },
+            ]}
+            numberOfLines={1}
+          >
+            {cleanArtist}
+          </Text>
+        </View>
+        <QuickPickPlayingBadge videoId={track.videoId} isDark={isDark} />
+      </TouchableOpacity>
+    );
+  }
+);
+
 /**
  * Modular 3 x 3 = 9 Tracks Quick Picks component.
- * Displays exactly 3 swipeable Liquid Glass lists (3 songs per list = 9 picks)
- * that continuously adapt to the currently playing or swiped Hero card.
+ * Displays 3 swipeable Liquid Glass lists (3 songs per list = 9 picks) with
+ * memoized rows, downscaled 48px thumbnails, and zero-drop precomputed FlatList layout.
  */
 export const HomeQuickPicksSection: React.FC<HomeQuickPicksSectionProps> = memo(
   ({
@@ -59,6 +161,7 @@ export const HomeQuickPicksSection: React.FC<HomeQuickPicksSectionProps> = memo(
     const { width } = useDynamicOrientationMotion();
 
     const columnWidth = Math.min(312, Math.max(252, Math.round(width * 0.78)));
+    const itemStride = columnWidth + 12;
     const nineTracks = useMemo(() => (tracks || []).slice(0, 9), [tracks]);
     const rowDirection = isAr ? 'row-reverse' : 'row';
     const textAlign = isAr ? 'right' : 'left';
@@ -79,6 +182,13 @@ export const HomeQuickPicksSection: React.FC<HomeQuickPicksSectionProps> = memo(
       return grouped;
     }, [nineTracks]);
 
+    const handleRowSelect = useCallback(
+      (track: Track, globalIdx: number) => {
+        onPlayTrack(track, nineTracks, globalIdx);
+      },
+      [nineTracks, onPlayTrack]
+    );
+
     const renderColumn = useCallback(
       ({ item }: { item: { key: string; items: Array<{ track: Track; globalIdx: number }> } }) => (
         <View style={{ width: columnWidth, marginRight: 12 }}>
@@ -97,72 +207,19 @@ export const HomeQuickPicksSection: React.FC<HomeQuickPicksSectionProps> = memo(
               },
             ]}
           >
-            {item.items.map(({ track, globalIdx }, rowIdx) => {
-              const source = getUniversalStudioArtworkSource(
-                track.thumbnail,
-                track.title,
-                track.artist,
-                track.videoId
-              );
-              return (
-                <TouchableOpacity
-                  key={`${track.videoId}-${globalIdx}`}
-                  activeOpacity={0.78}
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                    onPlayTrack(track, nineTracks, globalIdx);
-                  }}
-                  style={[
-                    styles.rowItem,
-                    {
-                      flexDirection: rowDirection,
-                      borderBottomWidth:
-                        rowIdx < item.items.length - 1 ? StyleSheet.hairlineWidth : 0,
-                      borderBottomColor: isDark
-                        ? 'rgba(255,255,255,0.10)'
-                        : 'rgba(15,23,42,0.07)',
-                    },
-                  ]}
-                >
-                  <CachedArtwork
-                    source={source}
-                    uri={track.thumbnail}
-                    title={cleanCardText(track.title)}
-                    artist={track.artist}
-                    videoId={track.videoId}
-                    style={styles.thumb}
-                    borderRadius={6}
-                    recyclingKey={track.videoId}
-                  />
-                  <View
-                    style={[
-                      styles.rowMeta,
-                      { alignItems: isAr ? 'flex-end' : 'flex-start' },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.rowTitle,
-                        { color: theme.textPrimary, textAlign, writingDirection },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {cleanCardText(track.title)}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.rowArtist,
-                        { color: theme.textSecondary, textAlign, writingDirection },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {cleanCardText(track.artist)}
-                    </Text>
-                  </View>
-                  <QuickPickPlayingBadge videoId={track.videoId} isDark={isDark} />
-                </TouchableOpacity>
-              );
-            })}
+            {item.items.map(({ track, globalIdx }, rowIdx) => (
+              <QuickPickRow
+                key={track.videoId || `${globalIdx}`}
+                track={track}
+                globalIdx={globalIdx}
+                showDivider={rowIdx < item.items.length - 1}
+                isDark={isDark}
+                isAr={isAr}
+                textPrimary={theme.textPrimary}
+                textSecondary={theme.textSecondary}
+                onSelect={handleRowSelect}
+              />
+            ))}
           </LiquidGlassSurface>
         </View>
       ),
@@ -170,88 +227,54 @@ export const HomeQuickPicksSection: React.FC<HomeQuickPicksSectionProps> = memo(
         columnWidth,
         isDark,
         isAr,
-        rowDirection,
-        textAlign,
-        writingDirection,
         theme.textPrimary,
         theme.textSecondary,
-        nineTracks,
-        onPlayTrack,
+        handleRowSelect,
       ]
+    );
+
+    const getItemLayout = useCallback(
+      (_: any, index: number) => ({
+        length: itemStride,
+        offset: itemStride * index,
+        index,
+      }),
+      [itemStride]
     );
 
     if (!nineTracks || nineTracks.length === 0) return null;
 
-    const cleanSeed = seedTrackTitle ? cleanCardText(seedTrackTitle) : '';
-    const subtitleText = cleanSeed
-      ? isAr
-        ? `مقترحة حسب: ${cleanSeed}`
-        : `Tuned to: ${cleanSeed}`
-      : isAr
-        ? '٩ اختيارات سريعة تتجدد مع ذوقك'
-        : '9 fresh picks tailored to your vibe';
-
     return (
       <View style={styles.section}>
         <View style={[styles.headerRow, { flexDirection: rowDirection }]}>
-          <View style={{ flex: 1, alignItems: isAr ? 'flex-end' : 'flex-start' }}>
+          <TouchableOpacity
+            onPress={() => {
+              if (!onRefreshPicks || refreshing) return;
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              onRefreshPicks();
+            }}
+            disabled={!onRefreshPicks || refreshing}
+            activeOpacity={0.62}
+            hitSlop={{ top: 8, bottom: 8, left: 6, right: 12 }}
+            style={{ flex: 1, alignItems: isAr ? 'flex-end' : 'flex-start' }}
+          >
             <Text
               style={[
                 styles.headerTitle,
-                { color: theme.textPrimary, textAlign, writingDirection },
+                {
+                  color: theme.textPrimary,
+                  textAlign,
+                  writingDirection,
+                  opacity: refreshing ? 0.65 : 1,
+                },
               ]}
               numberOfLines={1}
             >
               {isAr ? 'اختيارات سريعة' : 'Quick Picks'}
             </Text>
-            <Text
-              style={[
-                styles.headerSub,
-                { color: theme.textSecondary, textAlign, writingDirection },
-              ]}
-              numberOfLines={1}
-            >
-              {subtitleText}
-            </Text>
-          </View>
+          </TouchableOpacity>
 
           <View style={[styles.headerActions, { flexDirection: rowDirection }]}>
-            {onRefreshPicks ? (
-              <TouchableOpacity
-                onPress={() => {
-                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                  onRefreshPicks();
-                }}
-                disabled={refreshing}
-                activeOpacity={0.8}
-              >
-                <LiquidGlassSurface
-                  glassStyle="clear"
-                  isDark={isDark}
-                  isInteractive
-                  borderRadius={15}
-                  style={[
-                    styles.refreshIconBtn,
-                    {
-                      borderColor: isDark
-                        ? 'rgba(255,255,255,0.18)'
-                        : 'rgba(15,23,42,0.1)',
-                    },
-                  ]}
-                >
-                  {refreshing ? (
-                    <ActivityIndicator size="small" color={isDark ? '#FFFFFF' : '#0F172A'} />
-                  ) : (
-                    <Ionicons
-                      name="refresh"
-                      size={14}
-                      color={isDark ? '#FFFFFF' : '#0F172A'}
-                    />
-                  )}
-                </LiquidGlassSurface>
-              </TouchableOpacity>
-            ) : null}
-
             {onShufflePlayAll ? (
               <TouchableOpacity
                 onPress={() => {
@@ -294,14 +317,14 @@ export const HomeQuickPicksSection: React.FC<HomeQuickPicksSectionProps> = memo(
           data={columns}
           keyExtractor={(item) => item.key}
           renderItem={renderColumn}
+          getItemLayout={getItemLayout}
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.listContent}
-          snapToInterval={columnWidth + 12}
+          snapToInterval={itemStride}
           decelerationRate="fast"
           initialNumToRender={3}
           maxToRenderPerBatch={3}
-          windowSize={4}
-          removeClippedSubviews
+          windowSize={3}
         />
       </View>
     );
@@ -324,23 +347,9 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: -0.4,
   },
-  headerSub: {
-    fontSize: 12.5,
-    fontWeight: '500',
-    marginTop: 2,
-  },
   headerActions: {
     alignItems: 'center',
     gap: 8,
-  },
-  refreshIconBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
   },
   playAllBtn: {
     alignItems: 'center',

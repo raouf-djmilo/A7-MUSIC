@@ -40,6 +40,8 @@ export function registerDynamicArtistAvatar(artistName: string, avatarUrl: strin
 // ── Ultra-HD Studio Artwork Runtime Cache (1200x1200bb Apple Music / YouTube Music Masters) ──
 const studioArtworkCache = new Map<string, string>();
 const inFlightSmartArtwork = new Map<string, Promise<string | null>>();
+const failedSmartArtworkCache = new Map<string, number>();
+const FAILED_RECOVERY_TTL_MS = 15 * 60 * 1000;
 
 export function sanitizeArtworkUrl(raw?: string | null): string {
   if (!raw || typeof raw !== 'string') return '';
@@ -169,6 +171,11 @@ export async function fetchSmartArtworkRecoveryAsync(params: {
     return studioArtworkCache.get(cacheKey)!;
   }
 
+  const failedAt = failedSmartArtworkCache.get(cacheKey);
+  if (failedAt && Date.now() - failedAt < FAILED_RECOVERY_TTL_MS) {
+    return null;
+  }
+
   const existing = inFlightSmartArtwork.get(cacheKey);
   if (existing) return existing;
 
@@ -267,8 +274,10 @@ export async function fetchSmartArtworkRecoveryAsync(params: {
         }
       }
 
+      failedSmartArtworkCache.set(cacheKey, Date.now());
       return null;
     } catch {
+      failedSmartArtworkCache.set(cacheKey, Date.now());
       return null;
     } finally {
       inFlightSmartArtwork.delete(cacheKey);
@@ -377,11 +386,13 @@ export const getUniversalStudioArtworkSource = (
   url?: string | null,
   title?: string,
   artist?: string,
-  videoId?: string
+  videoId?: string,
+  options?: { preferMaxRes?: boolean }
 ): ImageSource[] => {
   const cleanTitle = (title || '').toLowerCase().trim();
   const cleanArtist = (artist || '').toLowerCase().trim();
   const resolvedVid = videoId || (url && url.includes('/vi/') ? url.split('/vi/')[1]?.split('/')[0] : null);
+  const preferMaxRes = Boolean(options?.preferMaxRes);
 
   const sources: ImageSource[] = [];
   const addedUris = new Set<string>();
@@ -403,7 +414,9 @@ export const getUniversalStudioArtworkSource = (
     pushSource(sanitizedUrl);
   } else if (sanitizedUrl && (sanitizedUrl.startsWith('http') || sanitizedUrl.startsWith('file://'))) {
     if (resolvedVid && resolvedVid.length >= 8 && sanitizedUrl.includes('ytimg.com/vi/')) {
-      pushSource(`https://i.ytimg.com/vi/${resolvedVid}/maxresdefault.jpg`);
+      if (preferMaxRes) {
+        pushSource(`https://i.ytimg.com/vi/${resolvedVid}/maxresdefault.jpg`);
+      }
       pushSource(`https://i.ytimg.com/vi/${resolvedVid}/hq720.jpg`);
       pushSource(sanitizedUrl);
     } else {
@@ -411,9 +424,11 @@ export const getUniversalStudioArtworkSource = (
     }
   }
 
-  // 2. Reliable YouTube Video Thumbnail Fallback (1280x720 -> hqdefault fallback)
+  // 2. Reliable YouTube Video Thumbnail Fallback (hq720 -> hqdefault avoids 404 storms on small thumbnails)
   if (resolvedVid && resolvedVid.length >= 8) {
-    pushSource(`https://i.ytimg.com/vi/${resolvedVid}/maxresdefault.jpg`);
+    if (preferMaxRes) {
+      pushSource(`https://i.ytimg.com/vi/${resolvedVid}/maxresdefault.jpg`);
+    }
     pushSource(`https://i.ytimg.com/vi/${resolvedVid}/hq720.jpg`);
     pushSource(`https://i.ytimg.com/vi/${resolvedVid}/hqdefault.jpg`);
   }

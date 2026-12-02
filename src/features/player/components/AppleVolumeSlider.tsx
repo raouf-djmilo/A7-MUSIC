@@ -13,6 +13,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 
 import { useAudioStore } from '../../../store/useAudioStore';
+import { useTheme } from '../../../theme/ThemeContext';
 import {
   getSystemVolumeAsync,
   isNativeSystemAudioAvailable,
@@ -30,6 +31,7 @@ const SPRING_CONFIG = {
 
 export interface AppleVolumeSliderProps {
   onSlidingStateChange?: (sliding: boolean) => void;
+  isDark?: boolean;
 }
 
 /**
@@ -39,7 +41,9 @@ export interface AppleVolumeSliderProps {
  * - Falls back cleanly on OTA JS-only updates to in-app audio attenuation across TrackPlayer/expo-video/YouTube.
  */
 export const AppleVolumeSlider: React.FC<AppleVolumeSliderProps> = React.memo(
-  ({ onSlidingStateChange }) => {
+  ({ onSlidingStateChange, isDark }) => {
+    const { isDark: themeIsDark } = useTheme();
+    const resolvedIsDark = isDark ?? themeIsDark;
     const appVolume = useAudioStore((s) => s.appVolume);
     const setAppVolume = useAudioStore((s) => s.setAppVolume);
     const syncSystemVolumeFromHardware = useAudioStore((s) => s.syncSystemVolumeFromHardware);
@@ -133,28 +137,36 @@ export const AppleVolumeSlider: React.FC<AppleVolumeSliderProps> = React.memo(
       const backgroundColor = interpolateColor(
         dragProgress.value,
         [0, 1],
-        ['rgba(255, 255, 255, 0.22)', 'rgba(255, 255, 255, 0.34)']
+        resolvedIsDark
+          ? ['rgba(255, 255, 255, 0.22)', 'rgba(255, 255, 255, 0.34)']
+          : ['rgba(15, 23, 42, 0.14)', 'rgba(15, 23, 42, 0.24)']
       );
       return {
         height,
         borderRadius: height / 2,
         backgroundColor,
       };
-    });
+    }, [resolvedIsDark]);
 
     const animatedFillStyle = useAnimatedStyle(() => {
       const height = interpolate(dragProgress.value, [0, 1], [BAR_IDLE_HEIGHT, BAR_ACTIVE_HEIGHT]);
       const backgroundColor = interpolateColor(
         dragProgress.value,
         [0, 1],
-        ['rgba(255, 255, 255, 0.78)', '#FFFFFF']
+        resolvedIsDark
+          ? ['rgba(255, 255, 255, 0.78)', '#FFFFFF']
+          : ['rgba(15, 23, 42, 0.58)', '#0F172A']
       );
       return {
         width: `${visualVolume.value * 100}%`,
         borderRadius: height / 2,
         backgroundColor,
       };
-    });
+    }, [resolvedIsDark]);
+
+    const speakerColor = resolvedIsDark
+      ? 'rgba(255, 255, 255, 0.68)'
+      : 'rgba(15, 23, 42, 0.68)';
 
     return (
       <View style={styles.container}>
@@ -170,7 +182,7 @@ export const AppleVolumeSlider: React.FC<AppleVolumeSliderProps> = React.memo(
           <Ionicons
             name={appVolume <= 0.02 ? 'volume-mute' : 'volume-low'}
             size={18}
-            color="rgba(255, 255, 255, 0.68)"
+            color={speakerColor}
           />
         </TouchableOpacity>
 
@@ -194,7 +206,7 @@ export const AppleVolumeSlider: React.FC<AppleVolumeSliderProps> = React.memo(
           <Ionicons
             name="volume-high"
             size={18}
-            color="rgba(255, 255, 255, 0.68)"
+            color={speakerColor}
           />
         </TouchableOpacity>
       </View>

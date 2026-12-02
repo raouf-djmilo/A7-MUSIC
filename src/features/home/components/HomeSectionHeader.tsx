@@ -9,10 +9,20 @@ interface HomeSectionHeaderProps {
   isAr?: boolean;
   actionLabel?: string;
   onActionPress?: () => void;
+  onTitlePress?: () => void;
+  showTitleChevron?: boolean;
 }
 
 export const HomeSectionHeader: React.FC<HomeSectionHeaderProps> = memo(
-  ({ title, subtitle, isAr = false, actionLabel, onActionPress }) => {
+  ({
+    title,
+    subtitle,
+    isAr = false,
+    actionLabel,
+    onActionPress,
+    onTitlePress,
+    showTitleChevron = false,
+  }) => {
     const { theme } = useTheme();
     const rowDirection = isAr ? 'row-reverse' : 'row';
     const textAlign = isAr ? 'right' : 'left';
@@ -21,15 +31,42 @@ export const HomeSectionHeader: React.FC<HomeSectionHeaderProps> = memo(
     return (
       <View style={[styles.wrap, { flexDirection: rowDirection }]}>
         <View style={{ flex: 1, alignItems: isAr ? 'flex-end' : 'flex-start' }}>
-          <Text
-            style={[
-              styles.title,
-              { color: theme.textPrimary, textAlign, writingDirection },
-            ]}
-            numberOfLines={1}
-          >
-            {title}
-          </Text>
+          {onTitlePress ? (
+            <TouchableOpacity
+              onPress={onTitlePress}
+              activeOpacity={0.68}
+              hitSlop={{ top: 8, bottom: 8, left: 6, right: 12 }}
+              style={[styles.titleBtn, { flexDirection: rowDirection }]}
+            >
+              <Text
+                style={[
+                  styles.title,
+                  { color: theme.textPrimary, textAlign, writingDirection },
+                ]}
+                numberOfLines={1}
+              >
+                {title}
+              </Text>
+              {showTitleChevron ? (
+                <Ionicons
+                  name={isAr ? 'chevron-back' : 'chevron-forward'}
+                  size={17}
+                  color={theme.textSecondary}
+                  style={{ marginTop: 1 }}
+                />
+              ) : null}
+            </TouchableOpacity>
+          ) : (
+            <Text
+              style={[
+                styles.title,
+                { color: theme.textPrimary, textAlign, writingDirection },
+              ]}
+              numberOfLines={1}
+            >
+              {title}
+            </Text>
+          )}
           {subtitle ? (
             <Text
               style={[
@@ -74,6 +111,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
+  },
+  titleBtn: {
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 2,
   },
   title: {
     fontSize: 20,

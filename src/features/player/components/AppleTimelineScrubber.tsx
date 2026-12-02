@@ -178,7 +178,7 @@ export const AppleTimelineScrubber: React.FC<AppleTimelineScrubberProps> = React
       [0, 1],
       isDark
         ? ['rgba(255, 255, 255, 0.18)', 'rgba(255, 255, 255, 0.28)']
-        : ['rgba(0, 0, 0, 0.10)', 'rgba(0, 0, 0, 0.18)']
+        : ['rgba(15, 23, 42, 0.13)', 'rgba(15, 23, 42, 0.22)']
     );
 
     return {
@@ -186,7 +186,7 @@ export const AppleTimelineScrubber: React.FC<AppleTimelineScrubberProps> = React
       borderRadius: height / 2,
       backgroundColor,
     };
-  });
+  }, [isDark]);
 
   // أنيميشن كبسولة التقدم الممتلئة (تصبح ناصعة 100% عند اللمس)
   const animatedFillStyle = useAnimatedStyle(() => {
@@ -196,7 +196,7 @@ export const AppleTimelineScrubber: React.FC<AppleTimelineScrubberProps> = React
       [0, 1],
       isDark
         ? ['rgba(255, 255, 255, 0.52)', '#FFFFFF']
-        : ['rgba(0, 0, 0, 0.45)', '#000000']
+        : ['rgba(15, 23, 42, 0.56)', '#0F172A']
     );
 
     return {
@@ -204,7 +204,7 @@ export const AppleTimelineScrubber: React.FC<AppleTimelineScrubberProps> = React
       borderRadius: height / 2,
       backgroundColor,
     };
-  });
+  }, [isDark]);
 
   // أنيميشن إضاءة أرقام الوقت بالتزامن مع تمدد الكبسولة
   const animatedTimeTextStyle = useAnimatedStyle(() => {
@@ -213,11 +213,11 @@ export const AppleTimelineScrubber: React.FC<AppleTimelineScrubberProps> = React
       [0, 1],
       isDark
         ? ['rgba(255, 255, 255, 0.65)', '#FFFFFF']
-        : ['rgba(0, 0, 0, 0.65)', '#000000']
+        : ['rgba(15, 23, 42, 0.64)', '#0F172A']
     );
 
     return { color };
-  });
+  }, [isDark]);
 
   const remainingMillis = Math.max(0, safeDuration - liveTimeMillis);
 

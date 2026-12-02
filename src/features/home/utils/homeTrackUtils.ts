@@ -36,11 +36,20 @@ export const shortestCircularDelta = (
 };
 
 /**
- * Builds the initial Home queue prioritizing the active playing track and recent history.
+ * Builds the initial Home queue prioritizing:
+ * 1) Active playing/paused track & its active queue
+ * 2) Last persisted listening session queue (exact list the user was listening to)
+ * 3) Recent listening history
  */
 export const buildInitialHomeQueue = (
   activeTrack: Track | null,
-  history: Track[]
+  history: Track[],
+  activeQueue?: Track[] | null,
+  lastSession?: {
+    currentTrack: Track | null;
+    queue: Track[];
+    currentIndex: number;
+  } | null
 ): HomeTrack[] => {
   const result: HomeTrack[] = [];
   const seenIds = new Set<string>();
@@ -58,7 +67,35 @@ export const buildInitialHomeQueue = (
     });
   };
 
-  if (activeTrack) addTrack(activeTrack);
+  if (activeTrack) {
+    addTrack(activeTrack);
+    if (Array.isArray(activeQueue) && activeQueue.length > 0) {
+      const activeIdx = activeQueue.findIndex((t) => t?.videoId === activeTrack.videoId);
+      if (activeIdx >= 0) {
+        activeQueue.slice(activeIdx + 1).forEach(addTrack);
+        activeQueue.slice(0, activeIdx).forEach(addTrack);
+      } else {
+        activeQueue.forEach(addTrack);
+      }
+    }
+  } else if (lastSession) {
+    if (lastSession.currentTrack) {
+      addTrack(lastSession.currentTrack);
+    }
+    const q = Array.isArray(lastSession.queue) ? lastSession.queue : [];
+    if (q.length > 0) {
+      const startIdx =
+        lastSession.currentTrack?.videoId
+          ? q.findIndex((t) => t?.videoId === lastSession.currentTrack?.videoId)
+          : lastSession.currentIndex;
+      if (startIdx >= 0 && startIdx < q.length) {
+        q.slice(startIdx).forEach(addTrack);
+        q.slice(0, startIdx).forEach(addTrack);
+      } else {
+        q.forEach(addTrack);
+      }
+    }
+  }
 
   if (history && history.length > 0) {
     history.slice(0, 15).forEach(addTrack);
