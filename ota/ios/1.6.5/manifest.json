@@ -1,13 +1,13 @@
 {
-  "id": "ff8859d8-2492-47b7-8610-bfe21d461c2c",
-  "createdAt": "2026-11-29T01:32:12.010Z",
+  "id": "57f1d53b-6e41-4378-97b5-76adb87b7261",
+  "createdAt": "2026-12-02T20:09:16.461Z",
   "runtimeVersion": "1.6.5",
   "launchAsset": {
-    "hash": "GT3r6-VrxQzAsvUIF8TCJpbqTkHeW6HqeqQYvOmB26A",
-    "key": "85059cdd29a5aa03594b718a9adbddcc",
+    "hash": "gffNKo_Z0FHPH2cEp_lFnDWor1bJGVTZuiSsiY062HY",
+    "key": "3d87d00bd0b205dfa20fff55e6a5ca6e",
     "contentType": "application/javascript",
     "fileExtension": ".bundle",
-    "url": "./_expo/static/js/ios/index-a8c298ed8a2f4f15f20aba36065b3836.hbc"
+    "url": "./_expo/static/js/ios/index-aff49bc595fac6e6ba4e29544d5f38a2.hbc"
   },
   "assets": [
     {
@@ -254,6 +254,13 @@
       "contentType": "image/png",
       "fileExtension": ".png",
       "url": "./assets/d62ddc38b69aff346c20a28774933d6a"
+    },
+    {
+      "hash": "XIgHF0Qrjw1tdVhiMl0pJ_IFAWzLZMn62QwegxxaOlc",
+      "key": "c06b461f852817f98e2de0f5a0f772a0",
+      "contentType": "image/png",
+      "fileExtension": ".png",
+      "url": "./assets/c06b461f852817f98e2de0f5a0f772a0"
     }
   ],
   "metadata": {},
@@ -261,6 +268,7 @@
     "expoClient": {
       "name": "A7 MUSIC",
       "slug": "myapp",
+      "scheme": "a7music",
       "version": "1.6.5",
       "runtimeVersion": "1.6.5",
       "orientation": "default",
@@ -284,6 +292,15 @@
           "ITSAppUsesNonExemptEncryption": false,
           "UIBackgroundModes": [
             "audio"
+          ],
+          "CFBundleURLTypes": [
+            {
+              "CFBundleURLSchemes": [
+                "com.googleusercontent.apps.311336299532-42qcpnj6esn14i3a88fi6nrb0cbiueen",
+                "com.a77jmilo.myapp",
+                "a7music"
+              ]
+            }
           ]
         }
       },
@@ -348,7 +365,8 @@
         "expo-image",
         "expo-sharing",
         "expo-status-bar",
-        "expo-updates"
+        "expo-updates",
+        "expo-web-browser"
       ],
       "extra": {
         "eas": {
@@ -364,18 +382,19 @@
       ]
     },
     "a7Update": {
-      "otaVersion": "1.6.5-ota.1f6a4a0",
+      "otaVersion": "1.6.5-ota.7989f91",
       "appVersion": "1.6.5",
       "runtimeVersion": "1.6.5",
-      "commitSha": "1f6a4a0",
-      "title": "feat(player,downloads,docs): fix bg exit drop, exact 200-OK Music/Video/Full downloads, open-source README",
+      "commitSha": "7989f91",
+      "title": "A7 MUSIC v1.6.12 OTA: Apple Music Home, 120fps CoverFlow, 12 Studio Covers & Smart Artwork",
       "highlights": [
-        "feat(player,downloads,docs): fix bg exit drop, exact 200-OK Music/Video/Full downloads, open-source README",
-        "تحديث مباشر فوري عبر GitHub Pages بدون إعادة تثبيت التطبيق",
-        "تحسينات في الأداء واستقرار تشغيل الموسيقى على iOS"
+        "A7 MUSIC v1.6.12 OTA: Apple Music Home, 120fps CoverFlow, 12 Studio Covers & Smart Artwork",
+        "تصميم Apple Music للرئيسية بسلاسة 120fps وفصل تام للـ Quick Picks",
+        "12 غلاف استوديو فريد لمختارات صُنع لك باللوغو الرسمي A7 Music",
+        "استرداد ذكي للأغلفة وخلفيات عالية الدقة لجميع القوائم والألبومات"
       ],
-      "publishedAt": "2026-11-29T01:32:12.010Z",
-      "bundleSizeBytes": 7404138
+      "publishedAt": "2026-12-02T20:09:16.461Z",
+      "bundleSizeBytes": 7711022
     }
   }
 }

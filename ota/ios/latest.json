@@ -2,16 +2,17 @@
   "platform": "ios",
   "latestNativeVersion": "1.6.5",
   "runtimeVersion": "1.6.5",
-  "otaVersion": "1.6.5-ota.1f6a4a0",
-  "updateId": "ff8859d8-2492-47b7-8610-bfe21d461c2c",
-  "publishedAt": "2026-11-29T01:32:12.010Z",
-  "title": "feat(player,downloads,docs): fix bg exit drop, exact 200-OK Music/Video/Full downloads, open-source README",
+  "otaVersion": "1.6.5-ota.7989f91",
+  "updateId": "57f1d53b-6e41-4378-97b5-76adb87b7261",
+  "publishedAt": "2026-12-02T20:09:16.461Z",
+  "title": "A7 MUSIC v1.6.12 OTA: Apple Music Home, 120fps CoverFlow, 12 Studio Covers & Smart Artwork",
   "highlights": [
-    "feat(player,downloads,docs): fix bg exit drop, exact 200-OK Music/Video/Full downloads, open-source README",
-    "تحديث مباشر فوري عبر GitHub Pages بدون إعادة تثبيت التطبيق",
-    "تحسينات في الأداء واستقرار تشغيل الموسيقى على iOS"
+    "A7 MUSIC v1.6.12 OTA: Apple Music Home, 120fps CoverFlow, 12 Studio Covers & Smart Artwork",
+    "تصميم Apple Music للرئيسية بسلاسة 120fps وفصل تام للـ Quick Picks",
+    "12 غلاف استوديو فريد لمختارات صُنع لك باللوغو الرسمي A7 Music",
+    "استرداد ذكي للأغلفة وخلفيات عالية الدقة لجميع القوائم والألبومات"
   ],
-  "bundleSizeBytes": 7404138,
+  "bundleSizeBytes": 7711022,
   "manifestUrl": "https://raouf-djmilo.github.io/A7-MUSIC/ota/ios/1.6.5/manifest.json",
   "ipaUrl": "https://github.com/raouf-djmilo/A7-MUSIC/releases/latest/download/A7-MUSIC.ipa",
   "releasesPageUrl": "https://github.com/raouf-djmilo/A7-MUSIC/releases"
