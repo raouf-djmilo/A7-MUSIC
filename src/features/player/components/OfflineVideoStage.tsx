@@ -7,7 +7,11 @@ import {
   NativeModules,
   Platform,
 } from 'react-native';
-import Animated, { SharedValue, useAnimatedStyle } from 'react-native-reanimated';
+import Animated, {
+  SharedValue,
+  useAnimatedStyle,
+  useSharedValue,
+} from 'react-native-reanimated';
 import { VideoView } from 'expo-video';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
@@ -177,12 +181,18 @@ export const OfflineVideoStage: React.FC<OfflineVideoStageProps> = ({
     return () => clearInterval(interval);
   }, [isTrackPlayerRuntime, shouldRenderLocalVideo]);
 
+  const isVideoFullscreenSV = useSharedValue(isVideoFullscreen ? 1 : 0);
+
+  useEffect(() => {
+    isVideoFullscreenSV.value = isVideoFullscreen ? 1 : 0;
+  }, [isVideoFullscreen, isVideoFullscreenSV]);
+
   const animatedFollowSheetStyle = useAnimatedStyle(() => {
-    if (isVideoFullscreen) {
+    if (isVideoFullscreenSV.value === 1) {
       return { transform: [{ translateY: 0 }] };
     }
     return { transform: [{ translateY: sheetTranslateY.value }] };
-  }, [isVideoFullscreen]);
+  });
 
   const activePlayer = isTrackPlayerRuntime
     ? mutedSyncPlayer

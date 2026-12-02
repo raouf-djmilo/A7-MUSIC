@@ -331,11 +331,6 @@ export const useHomeRadioQueue = () => {
               historySeeds: storeState.history,
               forceRefresh: false,
             });
-            const centerTrack = next.tracks[next.originOffset] || next.tracks[0];
-            if (!focusedTrackIdRef.current && centerTrack?.videoId) {
-              focusedTrackIdRef.current = centerTrack.videoId;
-              useHomeFocusStore.getState().setAmbientTrack(centerTrack, true);
-            }
             return areDecksEqual(prev, next) ? prev : next;
           });
         }
@@ -387,11 +382,6 @@ export const useHomeRadioQueue = () => {
               historySeeds: latestStore.history,
               forceRefresh: options?.forceRefresh,
             });
-            const centerTrack = next.tracks[next.originOffset] || next.tracks[0];
-            if (!focusedTrackIdRef.current && centerTrack?.videoId) {
-              focusedTrackIdRef.current = centerTrack.videoId;
-              useHomeFocusStore.getState().setAmbientTrack(centerTrack, true);
-            }
             return areDecksEqual(prev, next) ? prev : next;
           });
 
@@ -612,6 +602,16 @@ export const useHomeRadioQueue = () => {
     },
     []
   );
+
+  useEffect(() => {
+    if (!focusedTrackIdRef.current && deck.tracks.length > 0) {
+      const centerTrack = deck.tracks[deck.originOffset] || deck.tracks[0];
+      if (centerTrack?.videoId) {
+        focusedTrackIdRef.current = centerTrack.videoId;
+        useHomeFocusStore.getState().setAmbientTrack(centerTrack, true);
+      }
+    }
+  }, [deck.tracks, deck.originOffset]);
 
   // Safely synchronize updated Dashboard radio tracks into the store queue WITHOUT ever altering play/pause state
   useEffect(() => {

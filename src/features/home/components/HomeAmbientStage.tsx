@@ -21,3 +21,5 @@ export const HomeAmbientStage: React.FC<HomeAmbientStageProps> = memo(
     return <HomeAmbientCanvas track={resolvedTrack} isDark={isDark} />;
   }
 );
+
+HomeAmbientStage.displayName = 'HomeAmbientStage';

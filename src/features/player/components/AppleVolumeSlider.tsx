@@ -52,6 +52,11 @@ export const AppleVolumeSlider: React.FC<AppleVolumeSliderProps> = React.memo(
     const visualVolume = useSharedValue(appVolume);
     const dragProgress = useSharedValue(0);
     const isDragging = useSharedValue(0);
+    const isDarkSV = useSharedValue(resolvedIsDark ? 1 : 0);
+
+    useEffect(() => {
+      isDarkSV.value = resolvedIsDark ? 1 : 0;
+    }, [resolvedIsDark, isDarkSV]);
 
     useEffect(() => {
       if (!isNativeSystemAudioAvailable()) return;
@@ -137,7 +142,7 @@ export const AppleVolumeSlider: React.FC<AppleVolumeSliderProps> = React.memo(
       const backgroundColor = interpolateColor(
         dragProgress.value,
         [0, 1],
-        resolvedIsDark
+        isDarkSV.value === 1
           ? ['rgba(255, 255, 255, 0.22)', 'rgba(255, 255, 255, 0.34)']
           : ['rgba(15, 23, 42, 0.14)', 'rgba(15, 23, 42, 0.24)']
       );
@@ -146,14 +151,14 @@ export const AppleVolumeSlider: React.FC<AppleVolumeSliderProps> = React.memo(
         borderRadius: height / 2,
         backgroundColor,
       };
-    }, [resolvedIsDark]);
+    });
 
     const animatedFillStyle = useAnimatedStyle(() => {
       const height = interpolate(dragProgress.value, [0, 1], [BAR_IDLE_HEIGHT, BAR_ACTIVE_HEIGHT]);
       const backgroundColor = interpolateColor(
         dragProgress.value,
         [0, 1],
-        resolvedIsDark
+        isDarkSV.value === 1
           ? ['rgba(255, 255, 255, 0.78)', '#FFFFFF']
           : ['rgba(15, 23, 42, 0.58)', '#0F172A']
       );
@@ -162,7 +167,7 @@ export const AppleVolumeSlider: React.FC<AppleVolumeSliderProps> = React.memo(
         borderRadius: height / 2,
         backgroundColor,
       };
-    }, [resolvedIsDark]);
+    });
 
     const speakerColor = resolvedIsDark
       ? 'rgba(255, 255, 255, 0.68)'

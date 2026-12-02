@@ -85,6 +85,11 @@ export const AppleTimelineScrubber: React.FC<AppleTimelineScrubberProps> = React
   const visualRatio = useSharedValue(progressRatio);
   const dragProgress = useSharedValue(0); // 0 = idle, 1 = active expanding
   const isDraggingInternal = useSharedValue(0);
+  const isDarkSV = useSharedValue(isDark ? 1 : 0);
+
+  useEffect(() => {
+    isDarkSV.value = isDark ? 1 : 0;
+  }, [isDark, isDarkSV]);
 
   const [liveTimeMillis, setLiveTimeMillis] = useState(displayTime);
 
@@ -176,7 +181,7 @@ export const AppleTimelineScrubber: React.FC<AppleTimelineScrubberProps> = React
     const backgroundColor = interpolateColor(
       dragProgress.value,
       [0, 1],
-      isDark
+      isDarkSV.value === 1
         ? ['rgba(255, 255, 255, 0.18)', 'rgba(255, 255, 255, 0.28)']
         : ['rgba(15, 23, 42, 0.13)', 'rgba(15, 23, 42, 0.22)']
     );
@@ -186,7 +191,7 @@ export const AppleTimelineScrubber: React.FC<AppleTimelineScrubberProps> = React
       borderRadius: height / 2,
       backgroundColor,
     };
-  }, [isDark]);
+  });
 
   // أنيميشن كبسولة التقدم الممتلئة (تصبح ناصعة 100% عند اللمس)
   const animatedFillStyle = useAnimatedStyle(() => {
@@ -194,7 +199,7 @@ export const AppleTimelineScrubber: React.FC<AppleTimelineScrubberProps> = React
     const backgroundColor = interpolateColor(
       dragProgress.value,
       [0, 1],
-      isDark
+      isDarkSV.value === 1
         ? ['rgba(255, 255, 255, 0.52)', '#FFFFFF']
         : ['rgba(15, 23, 42, 0.56)', '#0F172A']
     );
@@ -204,20 +209,20 @@ export const AppleTimelineScrubber: React.FC<AppleTimelineScrubberProps> = React
       borderRadius: height / 2,
       backgroundColor,
     };
-  }, [isDark]);
+  });
 
   // أنيميشن إضاءة أرقام الوقت بالتزامن مع تمدد الكبسولة
   const animatedTimeTextStyle = useAnimatedStyle(() => {
     const color = interpolateColor(
       dragProgress.value,
       [0, 1],
-      isDark
+      isDarkSV.value === 1
         ? ['rgba(255, 255, 255, 0.65)', '#FFFFFF']
         : ['rgba(15, 23, 42, 0.64)', '#0F172A']
     );
 
     return { color };
-  }, [isDark]);
+  });
 
   const remainingMillis = Math.max(0, safeDuration - liveTimeMillis);
 
