@@ -1,13 +1,13 @@
 {
-  "id": "57f1d53b-6e41-4378-97b5-76adb87b7261",
-  "createdAt": "2026-12-02T20:09:16.461Z",
+  "id": "9c961169-f70f-4cd6-8853-7483a5b916f7",
+  "createdAt": "2026-12-02T23:36:51.837Z",
   "runtimeVersion": "1.6.5",
   "launchAsset": {
-    "hash": "gffNKo_Z0FHPH2cEp_lFnDWor1bJGVTZuiSsiY062HY",
-    "key": "3d87d00bd0b205dfa20fff55e6a5ca6e",
+    "hash": "dIaM4YUiN93MLyv1LotcZVUMhsxWZLKYuNqvH9XgKKk",
+    "key": "b52520f91c0bd5639de5ceaa4bd5c54f",
     "contentType": "application/javascript",
     "fileExtension": ".bundle",
-    "url": "./_expo/static/js/ios/index-aff49bc595fac6e6ba4e29544d5f38a2.hbc"
+    "url": "./_expo/static/js/ios/index-8c19b519166cd716b50c5694e187f8f3.hbc"
   },
   "assets": [
     {
@@ -382,19 +382,20 @@
       ]
     },
     "a7Update": {
-      "otaVersion": "1.6.5-ota.7989f91",
+      "otaVersion": "1.6.5-ota.bfd379e",
       "appVersion": "1.6.5",
       "runtimeVersion": "1.6.5",
-      "commitSha": "7989f91",
-      "title": "A7 MUSIC v1.6.12 OTA: Apple Music Home, 120fps CoverFlow, 12 Studio Covers & Smart Artwork",
+      "commitSha": "bfd379e",
+      "title": "A7 MUSIC v1.6.13 OTA: Apple Reactive Backdrops, Light/Dark Player, 20 Albums & Clean Home",
       "highlights": [
-        "A7 MUSIC v1.6.12 OTA: Apple Music Home, 120fps CoverFlow, 12 Studio Covers & Smart Artwork",
-        "تصميم Apple Music للرئيسية بسلاسة 120fps وفصل تام للـ Quick Picks",
-        "12 غلاف استوديو فريد لمختارات صُنع لك باللوغو الرسمي A7 Music",
-        "استرداد ذكي للأغلفة وخلفيات عالية الدقة لجميع القوائم والألبومات"
+        "A7 MUSIC v1.6.13 OTA: Apple Reactive Backdrops, Light/Dark Player, 20 Albums & Clean Home",
+        "خلفيات تفاعلية بأسلوب Apple Music مستخلصة من ألوان الغلاف في الوضعين النهاري والليلي",
+        "تفاعل كامل لشاشة مشغّل الموسيقى مع Light Mode وDark Mode بسلاسة وتباين عالٍ",
+        "تحسين Albums For You بفتح قائمة 20 ألبوم عند الضغط مع تحديث ذكي عبر النقر على Quick Picks",
+        "تثبيت استقرار الرئيسية وسحب الكاروسيل مع الحفاظ على حالة التشغيل والوضع العرضي"
       ],
-      "publishedAt": "2026-12-02T20:09:16.461Z",
-      "bundleSizeBytes": 7711022
+      "publishedAt": "2026-12-02T23:36:51.837Z",
+      "bundleSizeBytes": 7772931
     }
   }
 }

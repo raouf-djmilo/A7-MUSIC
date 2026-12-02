@@ -2,17 +2,18 @@
   "platform": "ios",
   "latestNativeVersion": "1.6.5",
   "runtimeVersion": "1.6.5",
-  "otaVersion": "1.6.5-ota.7989f91",
-  "updateId": "57f1d53b-6e41-4378-97b5-76adb87b7261",
-  "publishedAt": "2026-12-02T20:09:16.461Z",
-  "title": "A7 MUSIC v1.6.12 OTA: Apple Music Home, 120fps CoverFlow, 12 Studio Covers & Smart Artwork",
+  "otaVersion": "1.6.5-ota.bfd379e",
+  "updateId": "9c961169-f70f-4cd6-8853-7483a5b916f7",
+  "publishedAt": "2026-12-02T23:36:51.837Z",
+  "title": "A7 MUSIC v1.6.13 OTA: Apple Reactive Backdrops, Light/Dark Player, 20 Albums & Clean Home",
   "highlights": [
-    "A7 MUSIC v1.6.12 OTA: Apple Music Home, 120fps CoverFlow, 12 Studio Covers & Smart Artwork",
-    "تصميم Apple Music للرئيسية بسلاسة 120fps وفصل تام للـ Quick Picks",
-    "12 غلاف استوديو فريد لمختارات صُنع لك باللوغو الرسمي A7 Music",
-    "استرداد ذكي للأغلفة وخلفيات عالية الدقة لجميع القوائم والألبومات"
+    "A7 MUSIC v1.6.13 OTA: Apple Reactive Backdrops, Light/Dark Player, 20 Albums & Clean Home",
+    "خلفيات تفاعلية بأسلوب Apple Music مستخلصة من ألوان الغلاف في الوضعين النهاري والليلي",
+    "تفاعل كامل لشاشة مشغّل الموسيقى مع Light Mode وDark Mode بسلاسة وتباين عالٍ",
+    "تحسين Albums For You بفتح قائمة 20 ألبوم عند الضغط مع تحديث ذكي عبر النقر على Quick Picks",
+    "تثبيت استقرار الرئيسية وسحب الكاروسيل مع الحفاظ على حالة التشغيل والوضع العرضي"
   ],
-  "bundleSizeBytes": 7711022,
+  "bundleSizeBytes": 7772931,
   "manifestUrl": "https://raouf-djmilo.github.io/A7-MUSIC/ota/ios/1.6.5/manifest.json",
   "ipaUrl": "https://github.com/raouf-djmilo/A7-MUSIC/releases/latest/download/A7-MUSIC.ipa",
   "releasesPageUrl": "https://github.com/raouf-djmilo/A7-MUSIC/releases"
