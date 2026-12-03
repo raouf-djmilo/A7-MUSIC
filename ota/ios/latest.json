@@ -2,18 +2,17 @@
   "platform": "ios",
   "latestNativeVersion": "1.6.5",
   "runtimeVersion": "1.6.5",
-  "otaVersion": "1.6.5-ota.1707bd4",
-  "updateId": "fd02b13d-8b34-4c68-a0a3-6023883750e2",
-  "publishedAt": "2026-12-02T23:46:24.519Z",
-  "title": "fix(home,player): eliminate setstate-in-render from setDeck updater and Reanimated native deps warnings",
+  "otaVersion": "1.6.5-ota.e331077",
+  "updateId": "69d6e53f-8071-4e64-8a6f-af38c0fbb0a3",
+  "publishedAt": "2026-12-03T00:06:55.368Z",
+  "title": "واجهة العرض والصور وتحسين إشعارات ورسائل التحديثات",
   "highlights": [
-    "fix(home,player): eliminate setstate-in-render from setDeck updater and Reanimated native deps warnings",
     "خلفيات تفاعلية بأسلوب Apple Music مستخلصة من ألوان الغلاف في الوضعين النهاري والليلي",
     "تفاعل كامل لشاشة مشغّل الموسيقى مع Light Mode وDark Mode بسلاسة وتباين عالٍ",
-    "تحسين Albums For You بفتح قائمة 20 ألبوم عند الضغط مع تحديث ذكي عبر النقر على Quick Picks",
-    "تثبيت استقرار الرئيسية وسحب الكاروسيل مع الحفاظ على حالة التشغيل والوضع العرضي"
+    "ترقية Albums For You بقائمة 20 ألبوم وتحديث Quick Picks عبر الضغط على العنوان",
+    "تحسين إشعارات التحديث وشريط التنبيهات لتظهر برسائل واضحة دون تكرار عشوائي"
   ],
-  "bundleSizeBytes": 7773135,
+  "bundleSizeBytes": 7776807,
   "manifestUrl": "https://raouf-djmilo.github.io/A7-MUSIC/ota/ios/1.6.5/manifest.json",
   "ipaUrl": "https://github.com/raouf-djmilo/A7-MUSIC/releases/latest/download/A7-MUSIC.ipa",
   "releasesPageUrl": "https://github.com/raouf-djmilo/A7-MUSIC/releases"

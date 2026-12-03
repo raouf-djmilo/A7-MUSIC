@@ -1,13 +1,13 @@
 {
-  "id": "fd02b13d-8b34-4c68-a0a3-6023883750e2",
-  "createdAt": "2026-12-02T23:46:24.519Z",
+  "id": "69d6e53f-8071-4e64-8a6f-af38c0fbb0a3",
+  "createdAt": "2026-12-03T00:06:55.368Z",
   "runtimeVersion": "1.6.5",
   "launchAsset": {
-    "hash": "iXIaCXusZtbsDMSzLcd7szATu0ERuNzjan49wh4FSjk",
-    "key": "b38452122c7b22789770d83822083596",
+    "hash": "FrU5EcMK2aR5mkUzkT3qGbWd-WGVYL-iYRkKmP05R4Q",
+    "key": "b43e0d954f2317f55860c9176dbbfef4",
     "contentType": "application/javascript",
     "fileExtension": ".bundle",
-    "url": "./_expo/static/js/ios/index-07e8fdee57d0d90f455de1c06faddae8.hbc"
+    "url": "./_expo/static/js/ios/index-952bef4d89111887f74d670baa625a90.hbc"
   },
   "assets": [
     {
@@ -382,20 +382,19 @@
       ]
     },
     "a7Update": {
-      "otaVersion": "1.6.5-ota.1707bd4",
+      "otaVersion": "1.6.5-ota.e331077",
       "appVersion": "1.6.5",
       "runtimeVersion": "1.6.5",
-      "commitSha": "1707bd4",
-      "title": "fix(home,player): eliminate setstate-in-render from setDeck updater and Reanimated native deps warnings",
+      "commitSha": "e331077",
+      "title": "واجهة العرض والصور وتحسين إشعارات ورسائل التحديثات",
       "highlights": [
-        "fix(home,player): eliminate setstate-in-render from setDeck updater and Reanimated native deps warnings",
         "خلفيات تفاعلية بأسلوب Apple Music مستخلصة من ألوان الغلاف في الوضعين النهاري والليلي",
         "تفاعل كامل لشاشة مشغّل الموسيقى مع Light Mode وDark Mode بسلاسة وتباين عالٍ",
-        "تحسين Albums For You بفتح قائمة 20 ألبوم عند الضغط مع تحديث ذكي عبر النقر على Quick Picks",
-        "تثبيت استقرار الرئيسية وسحب الكاروسيل مع الحفاظ على حالة التشغيل والوضع العرضي"
+        "ترقية Albums For You بقائمة 20 ألبوم وتحديث Quick Picks عبر الضغط على العنوان",
+        "تحسين إشعارات التحديث وشريط التنبيهات لتظهر برسائل واضحة دون تكرار عشوائي"
       ],
-      "publishedAt": "2026-12-02T23:46:24.519Z",
-      "bundleSizeBytes": 7773135
+      "publishedAt": "2026-12-03T00:06:55.368Z",
+      "bundleSizeBytes": 7776807
     }
   }
 }
