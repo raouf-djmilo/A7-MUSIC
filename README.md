@@ -19,19 +19,26 @@
 
 ## 📱 Preview
 
-### Portrait Experience (Light & Dynamic Themes)
+### Portrait Experience (Light & Dark Adaptive UI)
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/01-home-light.jpg" width="190" alt="Home Screen" /><br /><sub><b>Home · Cover-Reactive</b></sub></td>
-    <td align="center"><img src="docs/screenshots/02-player-portrait-light.jpg" width="190" alt="Player Portrait" /><br /><sub><b>Now Playing (Light/Dark)</b></sub></td>
-    <td align="center"><img src="docs/screenshots/05-home-mixes-albums.jpg" width="190" alt="Mixes & Albums For You" /><br /><sub><b>Quick Picks · 20 Albums</b></sub></td>
-    <td align="center"><img src="docs/screenshots/06-music-hub.jpg" width="190" alt="Music Hub" /><br /><sub><b>Music · Artist Radio</b></sub></td>
+    <td align="center"><img src="docs/screenshots/01-home-light.jpg" width="185" alt="Home Screen" /><br /><sub><b>Home · Cover-Reactive</b></sub></td>
+    <td align="center"><img src="docs/screenshots/05-home-mixes-albums.jpg" width="185" alt="Quick Picks & Mixes" /><br /><sub><b>Quick Picks · 20 Albums</b></sub></td>
+    <td align="center"><img src="docs/screenshots/12-album-cover-reactive.jpg" width="185" alt="Cover-Reactive Album Page" /><br /><sub><b>Album · Adaptive Colors</b></sub></td>
+    <td align="center"><img src="docs/screenshots/06-music-hub.jpg" width="185" alt="Music Hub" /><br /><sub><b>Music · Artist Radio</b></sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/07-library.jpg" width="190" alt="Library & Offline" /><br /><sub><b>Library &amp; Downloads</b></sub></td>
-    <td align="center"><img src="docs/screenshots/08-search-shorts.jpg" width="190" alt="Search & Shorts" /><br /><sub><b>Search &amp; Music Shorts</b></sub></td>
-    <td colspan="2" align="center"><a href="https://raouf-djmilo.github.io/A7-MUSIC/"><b>🌐 Open Full Interactive Preview Page →</b></a></td>
+    <td align="center"><img src="docs/screenshots/02-player-portrait-light.jpg" width="185" alt="Now Playing Light Mode" /><br /><sub><b>Now Playing (Light)</b></sub></td>
+    <td align="center"><img src="docs/screenshots/14-player-queue-dark.jpg" width="185" alt="Up Next Queue Dark Mode" /><br /><sub><b>Queue &amp; History (Dark)</b></sub></td>
+    <td align="center"><img src="docs/screenshots/09-player-track-menu.jpg" width="185" alt="Liquid Glass Options Menu" /><br /><sub><b>Liquid Glass Menu</b></sub></td>
+    <td align="center"><img src="docs/screenshots/10-download-options.jpg" width="185" alt="Download Modes" /><br /><sub><b>Smart Download Sheet</b></sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/07-library.jpg" width="185" alt="Library" /><br /><sub><b>Library Overview</b></sub></td>
+    <td align="center"><img src="docs/screenshots/13-downloaded-tracks.jpg" width="185" alt="Offline Downloaded Tracks" /><br /><sub><b>Offline Downloads</b></sub></td>
+    <td align="center"><img src="docs/screenshots/08-search-shorts.jpg" width="185" alt="Search & Shorts" /><br /><sub><b>Search &amp; Music Shorts</b></sub></td>
+    <td align="center"><a href="https://raouf-djmilo.github.io/A7-MUSIC/"><b>🌐 Full Interactive<br />Web Preview →</b></a></td>
   </tr>
 </table>
 
@@ -39,8 +46,9 @@
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/04-home-landscape-carousel.jpg" width="410" alt="Landscape 7-Card Carousel" /><br /><sub><b>7-Card Square CoverFlow Carousel</b></sub></td>
-    <td align="center"><img src="docs/screenshots/03-player-landscape-light.jpg" width="410" alt="Landscape Now Playing" /><br /><sub><b>Two-Column Now Playing Canvas</b></sub></td>
+    <td align="center"><img src="docs/screenshots/04-home-landscape-carousel.jpg" width="275" alt="Landscape 7-Card Carousel" /><br /><sub><b>7-Card Square CoverFlow</b></sub></td>
+    <td align="center"><img src="docs/screenshots/03-player-landscape-light.jpg" width="275" alt="Landscape Now Playing" /><br /><sub><b>Two-Column Now Playing</b></sub></td>
+    <td align="center"><img src="docs/screenshots/11-fullscreen-video-player.jpg" width="275" alt="Fullscreen Video HUD" /><br /><sub><b>Fullscreen Video Player</b></sub></td>
   </tr>
 </table>
 
