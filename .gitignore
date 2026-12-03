@@ -16,5 +16,11 @@ dist/
 dist-ota/
 dist-ota-check/
 .firebase/
-.env.local
+.env
+.env.*
+*.p8
+*.p12
+*.mobileprovision
+*.keystore
+*.jks
 watch.htm

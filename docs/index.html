@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>A7 MUSIC — Native iOS Liquid Glass Music & Video Player</title>
+  <meta name="description" content="A7 MUSIC — Ad-free iOS music & synchronized 16:9 video player with Apple Liquid Glass design, cover-reactive backgrounds, offline downloads, and instant OTA updates." />
+  <link rel="icon" type="image/png" href="./icon.png" />
+  <style>
+    :root {
+      --bg: #080b12;
+      --surface: rgba(255, 255, 255, 0.06);
+      --border: rgba(255, 255, 255, 0.14);
+      --text: #f8fafc;
+      --muted: rgba(248, 250, 252, 0.72);
+      --accent: #38bdf8;
+      --accent2: #f472b6;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+      background:
+        radial-gradient(900px 520px at 16% 6%, rgba(244, 114, 182, 0.24), transparent 65%),
+        radial-gradient(840px 500px at 84% 12%, rgba(56, 189, 248, 0.22), transparent 65%),
+        radial-gradient(900px 600px at 50% 85%, rgba(249, 115, 22, 0.14), transparent 70%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      min-height: 100vh;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 48px 20px 72px; }
+    .hero { text-align: center; max-width: 720px; margin: 0 auto 56px; }
+    .app-icon {
+      width: 112px; height: 112px; border-radius: 26px;
+      box-shadow: 0 22px 48px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.18);
+      margin-bottom: 22px;
+    }
+    .pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.32);
+      color: #bae6fd; padding: 6px 14px; border-radius: 999px;
+      font-size: 12.5px; font-weight: 700; letter-spacing: 0.3px; margin-bottom: 14px;
+    }
+    h1 {
+      font-size: clamp(2.1rem, 4.5vw, 3.2rem);
+      font-weight: 800; letter-spacing: -0.03em; margin-bottom: 12px;
+    }
+    .lead { color: var(--muted); font-size: 1.08rem; margin-bottom: 28px; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 13px 22px; border-radius: 16px; font-weight: 700; font-size: 15px;
+      text-decoration: none; transition: transform .18s ease, opacity .18s ease;
+    }
+    .btn:hover { transform: translateY(-2px); }
+    .btn-primary {
+      background: linear-gradient(135deg, #ffffff 0%, #e2e8f0 100%);
+      color: #090d16; box-shadow: 0 14px 32px rgba(0, 0, 0, 0.35);
+    }
+    .btn-glass {
+      background: var(--surface); color: var(--text);
+      border: 1px solid var(--border); backdrop-filter: blur(18px);
+    }
+    .section-title {
+      font-size: 1.55rem; font-weight: 800; letter-spacing: -0.02em;
+      margin-bottom: 8px; text-align: center;
+    }
+    .section-sub { color: var(--muted); text-align: center; margin-bottom: 26px; font-size: 0.96rem; }
+    .portrait-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 18px; margin-bottom: 22px;
+    }
+    .landscape-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 18px; margin-bottom: 56px;
+    }
+    .shot-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 22px; padding: 10px; backdrop-filter: blur(16px);
+      transition: transform .22s ease, border-color .22s ease;
+    }
+    .shot-card:hover { transform: translateY(-4px); border-color: rgba(255, 255, 255, 0.32); }
+    .shot-card img { width: 100%; display: block; border-radius: 14px; }
+    .shot-cap { font-size: 12.5px; color: var(--muted); text-align: center; padding: 10px 4px 4px; font-weight: 600; }
+    .features-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px; margin-bottom: 52px;
+    }
+    .feat-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 20px; padding: 20px; backdrop-filter: blur(14px);
+    }
+    .feat-card h3 { font-size: 1rem; margin-bottom: 6px; font-weight: 700; }
+    .feat-card p { font-size: 0.9rem; color: var(--muted); }
+    .ota-box {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.12), rgba(244, 114, 182, 0.08));
+      border: 1px solid var(--border); border-radius: 22px;
+      padding: 24px; text-align: center; max-width: 760px; margin: 0 auto 32px;
+    }
+    .ota-box h3 { font-size: 1.15rem; margin-bottom: 8px; }
+    .ota-meta { font-size: 0.88rem; color: var(--muted); }
+    footer { text-align: center; color: rgba(248, 250, 252, 0.5); font-size: 0.85rem; }
+    footer a { color: #bae6fd; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="hero">
+      <img src="./icon.png" alt="A7 MUSIC Icon" class="app-icon" />
+      <div><span class="pill">iOS 15+ · Liquid Glass · Ad-Free</span></div>
+      <h1>A7 MUSIC</h1>
+      <p class="lead">
+        An iPhone-first music &amp; synchronized video player featuring Apple Liquid Glass surfaces, cover-reactive dynamic colors in Light &amp; Dark mode, offline downloads, and instant OTA updates.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/raouf-djmilo/A7-MUSIC/releases/latest/download/A7-MUSIC.ipa">Download A7-MUSIC.ipa</a>
+        <a class="btn btn-glass" href="https://github.com/raouf-djmilo/A7-MUSIC/releases">All iOS Releases</a>
+        <a class="btn btn-glass" href="https://github.com/raouf-djmilo/A7-MUSIC">GitHub Preview</a>
+      </div>
+    </header>
+
+    <section>
+      <h2 class="section-title">App Preview</h2>
+      <p class="section-sub">Cover-reactive Light &amp; Dark canvases across Portrait and Landscape views</p>
+
+      <div class="portrait-grid">
+        <div class="shot-card">
+          <img src="./screenshots/01-home-light.jpg" alt="Home Screen Light Mode" loading="lazy" />
+          <div class="shot-cap">Home · Cover-Reactive Light Mode</div>
+        </div>
+        <div class="shot-card">
+          <img src="./screenshots/02-player-portrait-light.jpg" alt="Music Player Portrait" loading="lazy" />
+          <div class="shot-cap">Now Playing · Music &amp; Video Switch</div>
+        </div>
+        <div class="shot-card">
+          <img src="./screenshots/05-home-mixes-albums.jpg" alt="Quick Picks, Made For You & Albums" loading="lazy" />
+          <div class="shot-cap">Quick Picks, Mixes &amp; Albums For You</div>
+        </div>
+        <div class="shot-card">
+          <img src="./screenshots/06-music-hub.jpg" alt="Music Hub" loading="lazy" />
+          <div class="shot-cap">Music Hub · Radios &amp; Stations</div>
+        </div>
+        <div class="shot-card">
+          <img src="./screenshots/07-library.jpg" alt="Library & Offline Downloads" loading="lazy" />
+          <div class="shot-cap">Library &amp; Downloaded Tracks</div>
+        </div>
+        <div class="shot-card">
+          <img src="./screenshots/08-search-shorts.jpg" alt="Search & Artist Shorts" loading="lazy" />
+          <div class="shot-cap">Search &amp; Music Shorts</div>
+        </div>
+      </div>
+
+      <div class="landscape-grid">
+        <div class="shot-card">
+          <img src="./screenshots/04-home-landscape-carousel.jpg" alt="Landscape Home 7-Card CoverFlow" loading="lazy" />
+          <div class="shot-cap">Landscape · 7-Card Square CoverFlow</div>
+        </div>
+        <div class="shot-card">
+          <img src="./screenshots/03-player-landscape-light.jpg" alt="Landscape Now Playing" loading="lazy" />
+          <div class="shot-cap">Landscape · Two-Column Now Playing</div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2 class="section-title">Designed for iPhone</h2>
+      <p class="section-sub">Focused essentials without ads or clutter</p>
+      <div class="features-grid">
+        <div class="feat-card">
+          <h3>Music &amp; Video Switcher</h3>
+          <p>Toggle seamlessly between 1:1 album artwork and synchronized 16:9 music videos without interrupting playback.</p>
+        </div>
+        <div class="feat-card">
+          <h3>Cover-Reactive Canvas</h3>
+          <p>Apple Music-style dominant and secondary colors extracted from covers across Home, Player, Albums, and Artists in Light &amp; Dark mode.</p>
+        </div>
+        <div class="feat-card">
+          <h3>Smart Offline Downloads</h3>
+          <p>Save Audio Only, Video Only, or Full Media locally for instant offline playback with background &amp; Lock Screen support.</p>
+        </div>
+        <div class="feat-card">
+          <h3>Personalized Discovery</h3>
+          <p>Tap Quick Picks to shuffle fresh tracks, explore tailored Made For You mixes, and open 20 curated Albums For You.</p>
+        </div>
+        <div class="feat-card">
+          <h3>Liquid Glass Motion</h3>
+          <p>120fps Portrait &amp; Landscape transitions, floating MiniPlayer dock, and native iOS blur &amp; glass surfaces.</p>
+        </div>
+        <div class="feat-card">
+          <h3>Instant OTA Updates</h3>
+          <p>In-app update notifications deliver UI and performance updates automatically without re-sideloading the IPA.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- OTA_STATUS_BLOCK -->
+    <div class="ota-box">
+      <h3>iOS Live OTA Channel Active</h3>
+      <p class="ota-meta">Runtime Version <strong>1.6.5</strong> · Supported on iOS 15.0+ via TrollStore, AltStore, or Sideloadly</p>
+    </div>
+
+    <footer>
+      <p>© 2026 A7 MUSIC · Maintained by <a href="https://github.com/raouf-djmilo">@raouf-djmilo</a></p>
+    </footer>
+  </div>
+</body>
+</html>

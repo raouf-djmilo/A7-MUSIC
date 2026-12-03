@@ -109,24 +109,31 @@ const assets = (iosMeta.assets || []).map((assetMeta) => {
 
 const nowIso = new Date().toISOString();
 const commitSha = (process.env.GITHUB_SHA || 'local').slice(0, 7);
-let commitTitle = process.env.OTA_TITLE || '';
+const defaultUserHeadline = 'تحديث A7 MUSIC — واجهة تفاعلية محسّنة وتنبيهات أذكى';
+let rawCommitTitle = '';
+try {
+  rawCommitTitle = execSync('git log -1 --pretty=%s', { encoding: 'utf8' }).trim();
+} catch {}
+
+let commitTitle = (process.env.OTA_TITLE || '').trim();
 if (!commitTitle) {
-  try {
-    commitTitle = execSync('git log -1 --pretty=%s', { encoding: 'utf8' }).trim();
-  } catch {
-    commitTitle = `تحديث سريع A7 MUSIC (${commitSha})`;
-  }
+  const isDevPrefix = /^(fix|feat|chore|refactor|perf|ci|docs)\s*(\([^)]*\))?:/i.test(rawCommitTitle);
+  commitTitle =
+    rawCommitTitle && !isDevPrefix
+      ? rawCommitTitle
+          .replace(/^A7\s*MUSIC\s+v[\d.]+\s*(OTA)?\s*[:—-]\s*/i, '')
+          .trim() || defaultUserHeadline
+      : defaultUserHeadline;
 }
 
 const customHighlightsRaw = process.env.OTA_HIGHLIGHTS || '';
 const highlights = customHighlightsRaw
   ? customHighlightsRaw.split('|').map((s) => s.trim()).filter(Boolean)
   : [
-      commitTitle,
       'خلفيات تفاعلية بأسلوب Apple Music مستخلصة من ألوان الغلاف في الوضعين النهاري والليلي',
       'تفاعل كامل لشاشة مشغّل الموسيقى مع Light Mode وDark Mode بسلاسة وتباين عالٍ',
-      'تحسين Albums For You بفتح قائمة 20 ألبوم عند الضغط مع تحديث ذكي عبر النقر على Quick Picks',
-      'تثبيت استقرار الرئيسية وسحب الكاروسيل مع الحفاظ على حالة التشغيل والوضع العرضي',
+      'ترقية Albums For You بقائمة 20 ألبوم وتحديث Quick Picks عبر الضغط على العنوان',
+      'تحسين إشعارات التحديث وشريط التنبيهات لتظهر برسائل واضحة دون تكرار عشوائي',
     ];
 
 const updateId = deterministicUuid(`${runtimeVersion}:${bundleHash}:${nowIso}`);
@@ -186,8 +193,44 @@ const iosRoot = path.join(outRoot, 'ota', 'ios');
 fs.mkdirSync(iosRoot, { recursive: true });
 fs.writeFileSync(path.join(iosRoot, 'latest.json'), JSON.stringify(latestMeta, null, 2), 'utf8');
 
-// 4. Write simple status page at root
-const indexHtml = `<!doctype html>
+// 4. Copy preview assets & build rich GitHub Pages showcase + live OTA status
+function copyDirIfExists(srcDir, destDir) {
+  if (!fs.existsSync(srcDir)) return;
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const dstPath = path.join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      copyDirIfExists(srcPath, dstPath);
+    } else {
+      fs.copyFileSync(srcPath, dstPath);
+    }
+  }
+}
+
+copyDirIfExists(path.resolve('docs/screenshots'), path.join(outRoot, 'screenshots'));
+if (fs.existsSync(path.resolve('docs/icon.png'))) {
+  fs.copyFileSync(path.resolve('docs/icon.png'), path.join(outRoot, 'icon.png'));
+}
+
+const otaStatusHtml = `<div class="ota-box">
+      <h3>iOS Live OTA Channel Active</h3>
+      <p class="ota-meta">
+        Version <strong>${otaVersion}</strong> · Runtime <strong>${runtimeVersion}</strong> · Bundle <strong>${(bundleBuf.length / (1024 * 1024)).toFixed(2)} MB</strong><br />
+        <span>${commitTitle} · Updated ${nowIso.slice(0, 10)}</span>
+      </p>
+    </div>`;
+
+const docsTemplatePath = path.resolve('docs/index.html');
+let indexHtml = '';
+if (fs.existsSync(docsTemplatePath)) {
+  const rawTemplate = fs.readFileSync(docsTemplatePath, 'utf8');
+  indexHtml = rawTemplate.replace(
+    /<!-- OTA_STATUS_BLOCK -->[\s\S]*?<div class="ota-box">[\s\S]*?<\/div>/,
+    otaStatusHtml
+  );
+} else {
+  indexHtml = `<!doctype html>
 <html lang="ar" dir="rtl">
 <head><meta charset="utf-8"><title>A7 MUSIC iOS OTA Server</title></head>
 <body style="font-family:-apple-system,system-ui,sans-serif;background:#0a0a0a;color:#fff;padding:40px;max-width:640px;margin:auto;">
@@ -199,6 +242,7 @@ const indexHtml = `<!doctype html>
   <p>Published: ${nowIso}</p>
 </body>
 </html>`;
+}
 fs.writeFileSync(path.join(outRoot, 'index.html'), indexHtml, 'utf8');
 
 console.log(`✅ Generated iOS OTA manifest: ${manifestOutPath}`);

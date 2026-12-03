@@ -15,6 +15,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../theme/ThemeContext';
+import { useLanguageStore } from '../store/useLanguageStore';
 import { LiquidGlassSurface } from './LiquidGlassSurface';
 
 // ─── Global reference ─────────────────────────────────────────────────────────
@@ -75,6 +76,7 @@ function resolveToastAccent(icon?: string): { color: string; tint: string; badge
 export const InAppToast = forwardRef<ToastRef>((_, ref) => {
   const insets = useSafeAreaInsets();
   const { isDark } = useTheme();
+  const isAr = useLanguageStore((s) => s.language) === 'ar';
   const [visible, setVisible] = useState(false);
   const [options, setOptions] = useState<ToastOptions>({ title: '' });
   const translateY = useRef(new Animated.Value(-160)).current;
@@ -178,6 +180,7 @@ export const InAppToast = forwardRef<ToastRef>((_, ref) => {
           style={[
             styles.toast,
             {
+              flexDirection: isAr ? 'row-reverse' : 'row',
               borderColor: isDark
                 ? 'rgba(255, 255, 255, 0.22)'
                 : 'rgba(15, 23, 42, 0.10)',
@@ -196,7 +199,11 @@ export const InAppToast = forwardRef<ToastRef>((_, ref) => {
             <Text
               style={[
                 styles.title,
-                { color: isDark ? '#FFFFFF' : '#0F172A' },
+                {
+                  color: isDark ? '#FFFFFF' : '#0F172A',
+                  textAlign: isAr ? 'right' : 'left',
+                  writingDirection: isAr ? 'rtl' : 'ltr',
+                },
               ]}
               numberOfLines={1}
             >
@@ -210,6 +217,8 @@ export const InAppToast = forwardRef<ToastRef>((_, ref) => {
                     color: isDark
                       ? 'rgba(255, 255, 255, 0.68)'
                       : 'rgba(15, 23, 42, 0.65)',
+                    textAlign: isAr ? 'right' : 'left',
+                    writingDirection: isAr ? 'rtl' : 'ltr',
                   },
                 ]}
                 numberOfLines={2}
@@ -218,6 +227,14 @@ export const InAppToast = forwardRef<ToastRef>((_, ref) => {
               </Text>
             ) : null}
           </View>
+
+          {options.onPress ? (
+            <Ionicons
+              name={isAr ? 'chevron-back' : 'chevron-forward'}
+              size={16}
+              color={isDark ? 'rgba(255,255,255,0.62)' : 'rgba(15,23,42,0.52)'}
+            />
+          ) : null}
 
           <TouchableOpacity
             onPress={() => dismiss()}

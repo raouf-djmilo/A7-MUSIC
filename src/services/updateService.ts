@@ -3,10 +3,11 @@ import * as Updates from 'expo-updates';
 import { Platform } from 'react-native';
 import { create } from 'zustand';
 import { ToastManager } from '../components/InAppToast';
+import { useLanguageStore } from '../store/useLanguageStore';
+import { useAudioStore } from '../store/useAudioStore';
 import {
   getNotifications,
   safeGetPermissionsAsync,
-  safeRequestPermissionsAsync,
 } from './notificationService';
 
 import {
@@ -21,10 +22,68 @@ import {
 
 const UPDATE_CACHE_KEY = '@a7music_cached_ios_update_v2';
 const NOTIFIED_OTA_ID_KEY = '@a7music_last_notified_ota_id_v1';
+const TOAST_NOTIFIED_OTA_ID_KEY = '@a7music_last_toast_ota_id_v1';
 const NOTIFICATIONS_OPT_IN_KEY = '@a7music_notifications_opt_in';
 const SCHEMA_VERSION_KEY = '@a7music_data_schema_version';
 const CURRENT_DATA_SCHEMA_VERSION = 2;
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour cache for silent checks
+
+let sessionSystemNotifiedId: string | null = null;
+let sessionToastNotifiedId: string | null = null;
+
+function isTechnicalCommitText(text: string): boolean {
+  const s = (text || '').trim();
+  if (!s) return true;
+  if (/^(fix|feat|chore|refactor|perf|ci|docs)\s*(\([^)]*\))?:/i.test(s)) return true;
+  if (/^[0-9a-f]{7,40}\b/i.test(s)) return true;
+  return false;
+}
+
+function sanitizeOtaHeadline(rawTitle?: string, isAr: boolean = true): string {
+  const cleaned = String(rawTitle || '')
+    .replace(/^A7\s*MUSIC\s+v[\d.]+\s*(OTA)?\s*[:—-]\s*/i, '')
+    .replace(/^(fix|feat|chore|refactor|perf|ci)\s*(\([^)]*\))?:\s*/i, '')
+    .trim();
+
+  if (!cleaned || isTechnicalCommitText(String(rawTitle || '')) || cleaned.length < 4) {
+    return isAr
+      ? 'تحديث جديد لتحسين التصميم والأداء'
+      : 'New Design & Performance Update';
+  }
+  return cleaned;
+}
+
+function sanitizeOtaHighlights(rawHighlights: unknown, rawTitle?: string, isAr: boolean = true): string[] {
+  const list = Array.isArray(rawHighlights)
+    ? rawHighlights
+        .map((item) => String(item || '').trim())
+        .filter((item) => {
+          if (!item || item.length < 4) return false;
+          if (rawTitle && item === rawTitle.trim()) return false;
+          return !isTechnicalCommitText(item);
+        })
+    : [];
+
+  if (list.length > 0) return list;
+  return isAr
+    ? [
+        'خلفيات تفاعلية بأسلوب Apple Music متجاوبة مع ألوان الغلاف',
+        'تفاعل كامل لشاشة مشغّل الموسيقى مع الوضع النهاري والليلي',
+        'تحسينات في استقرار وسرعة القوائم الرئيسية',
+      ]
+    : [
+        'Cover-reactive Apple Music backgrounds across Home, Albums & Player',
+        'Full Light Mode & Dark Mode support across Now Playing',
+        'Smoother scrolling and playback stability improvements',
+      ];
+}
+
+export async function clearUpdateNotificationBadge(): Promise<void> {
+  try {
+    const notif = getNotifications();
+    await notif?.setBadgeCountAsync?.(0);
+  } catch {}
+}
 
 /**
  * Smart local storage migration when an OTA/native update changes data structures
@@ -54,32 +113,59 @@ async function sendOtaSystemNotification(details: OtaUpdateDetails): Promise<voi
     const optIn = await AsyncStorage.getItem(NOTIFICATIONS_OPT_IN_KEY);
     if (optIn === 'false') return;
 
-    const notif = getNotifications();
-    if (!notif?.scheduleNotificationAsync) return;
+    if (details.updateId && sessionSystemNotifiedId === details.updateId) {
+      return;
+    }
 
     const lastNotifiedId = await AsyncStorage.getItem(NOTIFIED_OTA_ID_KEY);
     if (details.updateId && lastNotifiedId === details.updateId) {
       return;
     }
 
+    const notif = getNotifications();
+    if (!notif?.scheduleNotificationAsync) return;
+
     const perms = await safeGetPermissionsAsync();
     if (!perms.granted) {
       return;
     }
 
+    if (Platform.OS === 'android' && typeof notif.setNotificationChannelAsync === 'function') {
+      await notif
+        .setNotificationChannelAsync('a7_updates', {
+          name: 'App Updates',
+          importance: (notif as any).AndroidImportance?.HIGH ?? 4,
+          sound: 'default',
+        })
+        .catch(() => {});
+    }
+
+    const isAr = useLanguageStore.getState().language === 'ar';
+    const summaryHighlight = details.highlights[0] || details.title;
+    const title = isAr
+      ? 'A7 MUSIC • تحديث جديد جاهز ⚡'
+      : 'A7 MUSIC • New Update Available ⚡';
+    const body = isAr
+      ? `${summaryHighlight} — افتح التطبيق لتطبيق التحديث خلال ثوانٍ.`
+      : `${summaryHighlight} — Open A7 MUSIC to update in seconds.`;
+
+    if (details.updateId) {
+      sessionSystemNotifiedId = details.updateId;
+      await AsyncStorage.setItem(NOTIFIED_OTA_ID_KEY, details.updateId);
+    }
+
     await notif.scheduleNotificationAsync({
       content: {
-        title: 'A7-MUSIC • تحديث جديد متاح ✨',
-        body: `${details.title} — افتح التطبيق لتثبيت التحديث وتحسينات الأداء.`,
+        title,
+        body,
         sound: 'default',
+        badge: 1,
+        ...(Platform.OS === 'ios' ? { interruptionLevel: 'active' as const } : {}),
+        ...(Platform.OS === 'android' ? { channelId: 'a7_updates' } : {}),
         data: { action: 'ota_update', updateId: details.updateId },
       },
       trigger: null,
     });
-
-    if (details.updateId) {
-      await AsyncStorage.setItem(NOTIFIED_OTA_ID_KEY, details.updateId);
-    }
   } catch {
     // Non-fatal if notifications are unavailable
   }
@@ -352,15 +438,17 @@ export const checkForAppUpdate = async (forceRefresh = false): Promise<AppUpdate
 
 function parseOtaManifestDetails(manifest: any): OtaUpdateDetails {
   const a7 = manifest?.extra?.a7Update || {};
+  const isAr = useLanguageStore.getState().language === 'ar';
   const sizeBytes = Number(a7.bundleSizeBytes) || 0;
+  const cleanTitle = sanitizeOtaHeadline(a7.title, isAr);
+  const cleanHighlights = sanitizeOtaHighlights(a7.highlights, a7.title, isAr);
+
   return {
     updateId: String(manifest?.id || ''),
-    otaVersion: String(a7.otaVersion || (manifest?.id ? `OTA-${String(manifest.id).slice(0, 8)}` : 'تحديث فوري')),
+    otaVersion: String(a7.otaVersion || (manifest?.id ? `OTA-${String(manifest.id).slice(0, 8)}` : isAr ? 'تحديث فوري' : 'OTA Update')),
     runtimeVersion: String(manifest?.runtimeVersion || Updates.runtimeVersion || getInstalledAppVersion()),
-    title: String(a7.title || 'تحديث سريع متاح لـ A7 MUSIC'),
-    highlights: Array.isArray(a7.highlights) && a7.highlights.length > 0
-      ? a7.highlights
-      : ['تحسينات فورية في الأداء واستقرار الصوت على iOS'],
+    title: cleanTitle,
+    highlights: cleanHighlights,
     publishedAt: String(a7.publishedAt || manifest?.createdAt || new Date().toISOString()),
     publishedAtFormatted: formatReleaseDate(a7.publishedAt || manifest?.createdAt),
     bundleSizeFormatted: sizeBytes > 0 ? formatBytes(sizeBytes) : '~2.5 MB',
@@ -404,7 +492,10 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   otaProgress: 0,
   otaStageText: '',
 
-  openOtaModal: () => set({ otaModalVisible: true }),
+  openOtaModal: () => {
+    clearUpdateNotificationBadge().catch(() => {});
+    set({ otaModalVisible: true });
+  },
   closeOtaModal: () => {
     if (!get().isDownloadingOta) {
       set({ otaModalVisible: false });
@@ -478,6 +569,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
     }
 
     const { otaStatus } = get();
+    clearUpdateNotificationBadge().catch(() => {});
     set({
       otaError: null,
       otaModalVisible: true,
@@ -589,15 +681,35 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
           hasUpdate: true,
         });
 
-        ToastManager.show({
-          title: 'تحديث جديد جاهز للتثبيت ⚡',
-          subtitle: `${details.title} • اضغط لبدء التحديث وإعادة التشغيل`,
-          icon: 'sparkles',
-          duration: 8000,
-          onPress: () => {
-            set({ otaModalVisible: true });
-          },
-        });
+        const currentRoute = useAudioStore.getState().currentRouteName;
+        const alreadyToastedStorage = details.updateId
+          ? await AsyncStorage.getItem(TOAST_NOTIFIED_OTA_ID_KEY).catch(() => null)
+          : null;
+        const shouldShowToast =
+          currentRoute !== 'SoftwareUpdate' &&
+          (!details.updateId ||
+            (sessionToastNotifiedId !== details.updateId &&
+              alreadyToastedStorage !== details.updateId));
+
+        if (shouldShowToast) {
+          if (details.updateId) {
+            sessionToastNotifiedId = details.updateId;
+            await AsyncStorage.setItem(TOAST_NOTIFIED_OTA_ID_KEY, details.updateId).catch(() => {});
+          }
+          const isAr = useLanguageStore.getState().language === 'ar';
+          ToastManager.show({
+            title: isAr ? 'تحديث جديد جاهز للتطبيق' : 'Update Ready to Install',
+            subtitle: isAr
+              ? `${details.title} • اضغط للتحديث السريع`
+              : `${details.title} • Tap to restart & apply`,
+            icon: 'sparkles',
+            duration: 6200,
+            onPress: () => {
+              clearUpdateNotificationBadge().catch(() => {});
+              set({ otaModalVisible: true });
+            },
+          });
+        }
       } else {
         set({ isDownloadingOta: false, otaStatus: 'up_to_date' });
       }

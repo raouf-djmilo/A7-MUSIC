@@ -62,12 +62,12 @@ export const OtaUpdateProgressModal: React.FC = () => {
           </View>
 
           <Text style={[styles.title, { color: theme.textPrimary }]}>
-            {otaDetails?.title || 'تحديث جديد لتطبيق A7-MUSIC'}
+            {otaDetails?.title || 'تحديث جديد لتطبيق A7 MUSIC'}
           </Text>
 
           <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
             {otaStageText ||
-              'تحديث سريع يحسّن استقرار الصوت، جودة العرض، وأداء التطبيق بالكامل.'}
+              'تحديث سريع يحسّن التصميم والألوان التفاعلية وأداء المشغّل مع الحفاظ على جميع تنزيلاتك.'}
           </Text>
 
           {otaDetails?.highlights && otaDetails.highlights.length > 0 && !isWorking && (
@@ -75,7 +75,7 @@ export const OtaUpdateProgressModal: React.FC = () => {
               {otaDetails.highlights.slice(0, 3).map((item, idx) => (
                 <Text
                   key={idx}
-                  style={[styles.highlightItem, { color: theme.textSecondary }]}
+                  style={[styles.highlightItem, { color: theme.textSecondary, writingDirection: 'rtl' }]}
                   numberOfLines={2}
                 >
                   • {item}

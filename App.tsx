@@ -92,16 +92,39 @@ export default function App() {
       inspectOfflineStorage();
     }, 2000);
 
+    // 🔔 Configure foreground notification presentation on every launch + handle notification tap
+    safeSetNotificationHandler({
+      handleNotification: async () => ({
+        shouldShowAlert: true,
+        shouldPlaySound: true,
+        shouldSetBadge: true,
+        shouldShowBanner: true,
+        shouldShowList: true,
+      }),
+    });
+
     // ⚡ Silent iOS Fast OTA Check & Background Pre-Fetch (0ms startup impact)
     const otaTimer = setTimeout(() => {
       useUpdateStore.getState().checkAndStageOtaInBackground().catch(() => {});
     }, 4500);
 
-    // 🔔 Open OTA Update Progress Modal when user taps the system update notification
+    // 🔔 Open OTA Update Progress Modal when user taps the system update notification (foreground or cold launch)
     const notif = getNotifications();
+    notif
+      ?.getLastNotificationResponseAsync?.()
+      .then((response: any) => {
+        const data = response?.notification?.request?.content?.data;
+        if (data?.action === 'ota_update') {
+          notif?.setBadgeCountAsync?.(0).catch(() => {});
+          useUpdateStore.getState().openOtaModal();
+        }
+      })
+      .catch(() => {});
+
     const notifSub = notif?.addNotificationResponseReceivedListener?.((response: any) => {
       const data = response?.notification?.request?.content?.data;
       if (data?.action === 'ota_update') {
+        notif?.setBadgeCountAsync?.(0).catch(() => {});
         useUpdateStore.getState().openOtaModal();
       }
     });
@@ -139,15 +162,6 @@ export default function App() {
           granted = req.granted;
         }
         if (granted) {
-          safeSetNotificationHandler({
-            handleNotification: async () => ({
-              shouldShowAlert: true,
-              shouldPlaySound: true,
-              shouldSetBadge: true,
-              shouldShowBanner: true,
-              shouldShowList: true,
-            }),
-          });
           await AsyncStorage.setItem('@a7music_notifications_opt_in', 'true');
         }
       } catch {}

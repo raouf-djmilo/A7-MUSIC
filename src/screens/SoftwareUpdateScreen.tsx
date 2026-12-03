@@ -24,6 +24,7 @@ import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
 import { GlassCard } from '../components/GlassCard';
 import { ToastManager } from '../components/InAppToast';
 import {
+  clearUpdateNotificationBadge,
   getTrollStoreUrl,
   getRunningOtaLabel,
   useUpdateStore,
@@ -61,6 +62,7 @@ export const SoftwareUpdateScreen: React.FC = () => {
   const [canUseTrollStore, setCanUseTrollStore] = useState(false);
 
   useEffect(() => {
+    clearUpdateNotificationBadge().catch(() => {});
     if (Platform.OS === 'ios') {
       Linking.canOpenURL('apple-magnifier://')
         .then(setCanUseTrollStore)
@@ -239,25 +241,28 @@ export const SoftwareUpdateScreen: React.FC = () => {
                     </Text>
                   </View>
 
-                  <Text style={styles.otaTitle}>
-                    {otaDetails?.title || 'تحديث سريع جديد متاح'}
+                  <Text style={[styles.otaTitle, { textAlign: 'right', writingDirection: 'rtl' }]}>
+                    {otaDetails?.title || 'تحديث جديد متاح لتطبيق A7 MUSIC'}
                   </Text>
-                  <Text style={styles.otaSubtitle}>
+                  <Text style={[styles.otaSubtitle, { textAlign: 'right', writingDirection: 'rtl' }]}>
                     {otaDetails?.otaVersion || `v${currentVersion}`} •{' '}
                     {otaDetails?.publishedAtFormatted || 'الآن'}
                   </Text>
 
                   {otaDetails?.highlights && otaDetails.highlights.length > 0 && (
                     <View style={styles.highlightsList}>
+                      <Text style={styles.highlightsHeading}>ما الجديد في هذا التحديث</Text>
                       {otaDetails.highlights.map((item, idx) => (
-                        <View key={idx} style={styles.highlightRow}>
+                        <View key={idx} style={[styles.highlightRow, { flexDirection: 'row-reverse' }]}>
                           <Ionicons
                             name="checkmark-circle"
                             size={16}
                             color="#10B981"
                             style={{ marginTop: 2 }}
                           />
-                          <Text style={styles.highlightText}>{item}</Text>
+                          <Text style={[styles.highlightText, { textAlign: 'right', writingDirection: 'rtl' }]}>
+                            {item}
+                          </Text>
                         </View>
                       ))}
                     </View>
@@ -520,6 +525,14 @@ const createStyles = (theme: ThemeTokens) =>
     otaSizeText: { fontSize: 12, fontWeight: '600', color: theme.textMuted },
     otaTitle: { fontSize: 19, fontWeight: '800', color: theme.textPrimary, marginBottom: 4 },
     otaSubtitle: { fontSize: 13, color: theme.textSecondary, marginBottom: 14 },
+    highlightsHeading: {
+      fontSize: 12.5,
+      fontWeight: '700',
+      color: theme.textPrimary,
+      textAlign: 'right',
+      writingDirection: 'rtl',
+      marginBottom: 4,
+    },
     highlightsList: { gap: 8, marginBottom: 16 },
     highlightRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
     highlightText: { flex: 1, fontSize: 13, lineHeight: 19, color: theme.textSecondary },
