@@ -1,13 +1,13 @@
 {
-  "id": "69d6e53f-8071-4e64-8a6f-af38c0fbb0a3",
-  "createdAt": "2026-12-03T00:06:55.368Z",
+  "id": "88f76429-7f7a-4a9a-bd8a-0d9952ba53cc",
+  "createdAt": "2026-12-07T04:02:48.445Z",
   "runtimeVersion": "1.6.5",
   "launchAsset": {
-    "hash": "FrU5EcMK2aR5mkUzkT3qGbWd-WGVYL-iYRkKmP05R4Q",
-    "key": "b43e0d954f2317f55860c9176dbbfef4",
+    "hash": "WPek0cgRSTiS-9AxSwk5fJxXSs8XFFU16P1BD78cL2A",
+    "key": "e97aa9718336cf30817d125ab8988069",
     "contentType": "application/javascript",
     "fileExtension": ".bundle",
-    "url": "./_expo/static/js/ios/index-952bef4d89111887f74d670baa625a90.hbc"
+    "url": "./_expo/static/js/ios/index-188d4c717f0636b1803328cc056acee9.hbc"
   },
   "assets": [
     {
@@ -290,6 +290,10 @@
         "bundleIdentifier": "com.a77jmilo.myapp",
         "infoPlist": {
           "ITSAppUsesNonExemptEncryption": false,
+          "NSPhotoLibraryAddUsageDescription": "Allow A7 MUSIC to save downloaded videos directly to your iPhone Photos.",
+          "NSPhotoLibraryUsageDescription": "Allow A7 MUSIC to access your photo library for artwork and saved media.",
+          "UIFileSharingEnabled": true,
+          "LSSupportsOpeningDocumentsInPlace": true,
           "UIBackgroundModes": [
             "audio"
           ],
@@ -334,11 +338,18 @@
         [
           "expo-image-picker",
           {
-            "photosPermission": "Allow Nouble to access your photos to share them in chat.",
-            "cameraPermission": "Allow Nouble to access your camera to take photos for chat."
+            "photosPermission": "Allow A7 MUSIC to access your photos for playlist covers and profile artwork.",
+            "cameraPermission": "Allow A7 MUSIC to use your camera for profile artwork."
           }
         ],
-        "expo-media-library",
+        [
+          "expo-media-library",
+          {
+            "photosPermission": "Allow A7 MUSIC to access your photo library.",
+            "savePhotosPermission": "Allow A7 MUSIC to save downloaded videos directly to your iPhone Photos.",
+            "isAccessMediaLocationEnabled": false
+          }
+        ],
         [
           "expo-build-properties",
           {
@@ -382,19 +393,19 @@
       ]
     },
     "a7Update": {
-      "otaVersion": "1.6.5-ota.e331077",
+      "otaVersion": "1.6.5-ota.14bcf2f",
       "appVersion": "1.6.5",
       "runtimeVersion": "1.6.5",
-      "commitSha": "e331077",
-      "title": "واجهة العرض والصور وتحسين إشعارات ورسائل التحديثات",
+      "commitSha": "14bcf2f",
+      "title": "تحديث A7 MUSIC — واجهة تفاعلية محسّنة وتنبيهات أذكى",
       "highlights": [
         "خلفيات تفاعلية بأسلوب Apple Music مستخلصة من ألوان الغلاف في الوضعين النهاري والليلي",
         "تفاعل كامل لشاشة مشغّل الموسيقى مع Light Mode وDark Mode بسلاسة وتباين عالٍ",
         "ترقية Albums For You بقائمة 20 ألبوم وتحديث Quick Picks عبر الضغط على العنوان",
         "تحسين إشعارات التحديث وشريط التنبيهات لتظهر برسائل واضحة دون تكرار عشوائي"
       ],
-      "publishedAt": "2026-12-03T00:06:55.368Z",
-      "bundleSizeBytes": 7776807
+      "publishedAt": "2026-12-07T04:02:48.445Z",
+      "bundleSizeBytes": 8225330
     }
   }
 }

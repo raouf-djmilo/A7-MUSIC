@@ -2,17 +2,17 @@
   "platform": "ios",
   "latestNativeVersion": "1.6.5",
   "runtimeVersion": "1.6.5",
-  "otaVersion": "1.6.5-ota.e331077",
-  "updateId": "69d6e53f-8071-4e64-8a6f-af38c0fbb0a3",
-  "publishedAt": "2026-12-03T00:06:55.368Z",
-  "title": "واجهة العرض والصور وتحسين إشعارات ورسائل التحديثات",
+  "otaVersion": "1.6.5-ota.14bcf2f",
+  "updateId": "88f76429-7f7a-4a9a-bd8a-0d9952ba53cc",
+  "publishedAt": "2026-12-07T04:02:48.445Z",
+  "title": "تحديث A7 MUSIC — واجهة تفاعلية محسّنة وتنبيهات أذكى",
   "highlights": [
     "خلفيات تفاعلية بأسلوب Apple Music مستخلصة من ألوان الغلاف في الوضعين النهاري والليلي",
     "تفاعل كامل لشاشة مشغّل الموسيقى مع Light Mode وDark Mode بسلاسة وتباين عالٍ",
     "ترقية Albums For You بقائمة 20 ألبوم وتحديث Quick Picks عبر الضغط على العنوان",
     "تحسين إشعارات التحديث وشريط التنبيهات لتظهر برسائل واضحة دون تكرار عشوائي"
   ],
-  "bundleSizeBytes": 7776807,
+  "bundleSizeBytes": 8225330,
   "manifestUrl": "https://raouf-djmilo.github.io/A7-MUSIC/ota/ios/1.6.5/manifest.json",
   "ipaUrl": "https://github.com/raouf-djmilo/A7-MUSIC/releases/latest/download/A7-MUSIC.ipa",
   "releasesPageUrl": "https://github.com/raouf-djmilo/A7-MUSIC/releases"
