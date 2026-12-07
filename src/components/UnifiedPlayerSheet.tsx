@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react'
 import {
   View,
   Text,
+  StatusBar,
   StyleSheet,
   TouchableOpacity,
   Dimensions,
@@ -1106,24 +1107,28 @@ const heroArtworkUrl = useMemo(() => {
 
 const [fullPlayerPalette, setFullPlayerPalette] = useState<ReactiveCoverPalette | null>(null);
 
+// Expanded Full Player renders Apple Music's deep cover-infused luminous dark canvas
+// in both Portrait and Landscape so artwork pigments pop without Light-mode chalkiness.
+const playerVisualDark = true;
+
 const playerUi = useMemo(
   () =>
-    isDark
+    playerVisualDark
       ? {
           baseBg: fullPlayerPalette?.baseBg || '#121318',
           textPrimary: '#FFFFFF',
-          textSecondary: 'rgba(255, 255, 255, 0.72)',
-          textMuted: 'rgba(255, 255, 255, 0.65)',
+          textSecondary: 'rgba(255, 255, 255, 0.76)',
+          textMuted: 'rgba(255, 255, 255, 0.66)',
           iconPrimary: '#FFFFFF',
-          iconSecondary: 'rgba(255, 255, 255, 0.86)',
-          iconMuted: 'rgba(255, 255, 255, 0.48)',
-          circleBtnBg: 'rgba(255, 255, 255, 0.14)',
-          grabBar: 'rgba(255, 255, 255, 0.36)',
-          queueActiveBg: 'rgba(255, 255, 255, 0.86)',
+          iconSecondary: 'rgba(255, 255, 255, 0.88)',
+          iconMuted: 'rgba(255, 255, 255, 0.50)',
+          circleBtnBg: 'rgba(255, 255, 255, 0.16)',
+          grabBar: 'rgba(255, 255, 255, 0.42)',
+          queueActiveBg: 'rgba(255, 255, 255, 0.90)',
           queueActiveIcon: '#121318',
           repeatBadgeBg: '#FFFFFF',
           repeatBadgeText: '#000000',
-          metaThumbBg: 'rgba(255, 255, 255, 0.12)',
+          metaThumbBg: 'rgba(255, 255, 255, 0.14)',
         }
       : {
           baseBg: fullPlayerPalette?.baseBg || '#ECEFF6',
@@ -1141,7 +1146,7 @@ const playerUi = useMemo(
           repeatBadgeText: '#FFFFFF',
           metaThumbBg: 'rgba(15, 23, 42, 0.08)',
         },
-  [isDark, fullPlayerPalette?.baseBg]
+  [playerVisualDark, fullPlayerPalette?.baseBg]
 );
 
 const handleShare = async () => {
@@ -1544,7 +1549,7 @@ return (
                 </View>
 
                 {/* Ultra-thin Micro Progress Hairline */}
-                <MiniProgressBar isDark={isDark} accentColor={tint.accent} />
+                <MiniProgressBar isDark={isDark} accentColor={fullPlayerPalette?.accentHex || tint.accent} />
               </View>
             </Animated.View>
 
@@ -1562,12 +1567,14 @@ return (
               ]}
               pointerEvents={isPlayerModalVisible ? 'auto' : 'none'}
             >
-              {/* ── 1. Apple Music Dominant-Color Reactive Backdrop (Light & Dark Adaptive) ── */}
+              {/* ── 1. Apple Music Dominant-Color Reactive Canvas (Fused Cover Diffusion + Gaussian Mesh) ── */}
+              {isPlayerModalVisible && <StatusBar barStyle="light-content" animated />}
               <AppleReactiveBackdrop
                 variant="collection"
                 imageUri={heroArtworkUrl}
                 fallbackTrack={currentTrack}
-                isDark={isDark}
+                isDark={playerVisualDark}
+                showArtworkDiffusion
                 onPaletteChange={setFullPlayerPalette}
               />
 
@@ -1607,6 +1614,7 @@ return (
                         onSelectCover={handleSwitchToCover}
                         onSelectVideo={handleSwitchToVideo}
                         isLandscape={isDeviceLandscape}
+                        isDark={playerVisualDark}
                       />
                     </Animated.View>
                   </View>
@@ -1673,7 +1681,7 @@ return (
                           <PlayerArtworkStage
                             artworkSource={heroArtworkSources}
                             isPlaying={isPlaying}
-                            isDark={isDark}
+                            isDark={playerVisualDark}
                             size={cardWidth}
                           />
                         ) : (
@@ -1710,6 +1718,7 @@ return (
                         <QueueHistoryInlinePanel
                           isAr={isAr}
                           isLandscape={isDeviceLandscape}
+                          isDark={playerVisualDark}
                           onTrackSelected={() => setQueueExpanded(false)}
                         />
                       </Animated.View>
@@ -1743,7 +1752,7 @@ return (
                         <View style={styles.metaTextCol}>
                           <MarqueeText
                             text={currentTrack.title || 'Track Title'}
-                            isDark={isDark}
+                            isDark={playerVisualDark}
                             style={[styles.fullTrackTitleApple, { color: playerUi.textPrimary }]}
                             speedPxPerSec={30}
                             pauseStartMs={2000}
@@ -1803,7 +1812,7 @@ return (
                       {/* 4. High-Precision Expanding Timeline Scrubber */}
                       <AppleTimelineScrubber
                         onSeekCommit={handleScrubberSeek}
-                        isDark={isDark}
+                        isDark={playerVisualDark}
                         themeMuted={playerUi.textMuted}
                         onScrubbingStateChange={(scrubbing) => {
                           isScrubbingTimeline.value = scrubbing;
@@ -1943,7 +1952,7 @@ return (
 
                       {/* 6. Real Apple Music Volume Control Slider */}
                       <AppleVolumeSlider
-                        isDark={isDark}
+                        isDark={playerVisualDark}
                         onSlidingStateChange={(sliding) => {
                           isScrubbingTimeline.value = sliding;
                         }}

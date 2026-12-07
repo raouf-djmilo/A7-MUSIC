@@ -31,22 +31,24 @@ let warmPrefetchInFlight: Promise<void> | null = null;
 const sessionSeenVideoIds = new Set<string>();
 const sessionSkippedVideoIds = new Set<string>();
 
-export function resetInfiniteRadioSession(): void {
+export function resetInfiniteRadioSession(options?: {
+  clearPersistedHomeCache?: boolean;
+}): void {
   warmPrefetchBuffer = [];
   warmPrefetchInFlight = null;
   sessionSeenVideoIds.clear();
   sessionSkippedVideoIds.clear();
   inMemoryTasteCache = null;
-  clearHomeFeedCache(activeRecommendationScope).catch(() => {});
+  if (options?.clearPersistedHomeCache) {
+    clearHomeFeedCache(activeRecommendationScope).catch(() => { });
+  }
 }
 
 export async function setRecommendationUserScope(uid: string | null): Promise<void> {
   const nextScope = uid || 'guest';
   if (activeRecommendationScope !== nextScope) {
-    const prevScope = activeRecommendationScope;
     activeRecommendationScope = nextScope;
-    resetInfiniteRadioSession();
-    clearHomeFeedCache(prevScope).catch(() => {});
+    resetInfiniteRadioSession({ clearPersistedHomeCache: false });
   }
   await getLearnedTasteProfile().catch(() => null);
 }

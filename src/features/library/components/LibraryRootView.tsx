@@ -27,6 +27,9 @@ import type {
 } from '../types/library.types';
 import { LibraryTrackRow } from './LibraryTrackRow';
 import type { DownloadedTrack } from '../../../services/downloadService';
+import { ClipboardLinkPill } from '../../downloads/components/ClipboardLinkPill';
+import { CompactQueuePill } from '../../downloads/components/CompactQueuePill';
+import type { DetectedClipboardLink } from '../../downloads/hooks/useClipboardLinkDetector';
 
 interface LibraryRootViewProps {
   isDark: boolean;
@@ -48,6 +51,11 @@ interface LibraryRootViewProps {
   onOpenAlbum: (album: LibraryAlbumItem) => void;
   onOpenArtist: (artist: LibraryArtistItem) => void;
   onOpenPlaylist: (pl: LibraryPlaylistItem) => void;
+  clipboardLink?: DetectedClipboardLink | null;
+  onAnalyzeClipboardLink?: (url: string) => void;
+  onDismissClipboardLink?: () => void;
+  onOpenLinkDownloader?: () => void;
+  onOpenQueueManager?: () => void;
 }
 
 interface MenuEntry {
@@ -84,6 +92,11 @@ export const LibraryRootView: React.FC<LibraryRootViewProps> = React.memo(
     onOpenAlbum,
     onOpenArtist,
     onOpenPlaylist,
+    clipboardLink,
+    onAnalyzeClipboardLink,
+    onDismissClipboardLink,
+    onOpenLinkDownloader,
+    onOpenQueueManager,
   }) => {
     const { isLandscape, safeInsets } = useDynamicOrientationMotion();
     const miniPlayerBottomGap = useMiniPlayerBottomGap();
@@ -178,6 +191,24 @@ export const LibraryRootView: React.FC<LibraryRootViewProps> = React.memo(
           },
         ]}
       >
+        {onOpenLinkDownloader && (
+          <>
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                onOpenLinkDownloader();
+              }}
+              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+              style={styles.capsuleBtn}
+              accessibilityLabel={isAr ? 'تحميل عبر رابط' : 'Download from Link'}
+            >
+              <Ionicons name="link-outline" size={19} color={palette.accent} />
+            </TouchableOpacity>
+            <View style={[styles.capsuleDivider, { backgroundColor: palette.hairline }]} />
+          </>
+        )}
+
         <TouchableOpacity
           activeOpacity={0.75}
           onPress={onOpenCreatePlaylist}
@@ -290,6 +321,26 @@ export const LibraryRootView: React.FC<LibraryRootViewProps> = React.memo(
               />
             }
           >
+            {!searchOpen && clipboardLink && onAnalyzeClipboardLink && onDismissClipboardLink && (
+              <ClipboardLinkPill
+                detected={clipboardLink}
+                isDark={isDark}
+                isAr={isAr}
+                palette={palette}
+                onPressAnalyze={onAnalyzeClipboardLink}
+                onDismiss={onDismissClipboardLink}
+              />
+            )}
+
+            {!searchOpen && onOpenQueueManager && (
+              <CompactQueuePill
+                isDark={isDark}
+                isAr={isAr}
+                palette={palette}
+                onOpenQueueManager={onOpenQueueManager}
+              />
+            )}
+
             {searchOpen && (
               <View
                 style={[

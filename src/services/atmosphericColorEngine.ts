@@ -235,26 +235,29 @@ export function getTrackAtmosphericTint(
 }
 
 /**
- * Builds an instant 0ms Apple Music style multi-tone fallback palette while async
- * pixel extraction from the cover artwork finishes in the background.
+ * Neutral neutral-glass fallback while Rust extracts exact spatial pixels from the cover image.
+ * Intentionally avoids hashing track titles into arbitrary blue/green/orange hues so a beige
+ * cover never flashes an alien blue background before pixel extraction completes.
  */
 export function buildFallbackReactivePalette(
   track?: Partial<Track> | null,
   isDark: boolean = true
 ): ReactiveCoverPalette {
-  const tint = getTrackAtmosphericTint(track, isDark);
-  const domRgb = hexToRgb(hslToHex(tint.baseHue, 70, 48)) || { r: 99, g: 102, b: 241 };
-  const secRgb = hexToRgb(hslToHex(tint.accentHue, 66, 44)) || { r: 168, g: 85, b: 247 };
-  const accRgb =
-    hexToRgb(hslToHex((tint.baseHue + 34) % 360, 78, 56)) || domRgb;
-  const seedKey = `fallback_${track?.videoId || track?.title || 'default'}`;
+  const seedKey = `neutral_seed_${track?.videoId || track?.title || 'default'}`;
+  const neutralRgb = isDark
+    ? { r: 30, g: 31, b: 36 }
+    : { r: 230, g: 229, b: 228 };
 
   return buildReactivePaletteFromRawColors(
     seedKey,
     {
-      dominant: domRgb,
-      secondary: secRgb,
-      accent: accRgb,
+      dominant: neutralRgb,
+      secondary: isDark ? { r: 38, g: 39, b: 46 } : { r: 222, g: 220, b: 218 },
+      accent: isDark ? { r: 58, g: 60, b: 68 } : { r: 204, g: 202, b: 200 },
+      topLeft: neutralRgb,
+      topRight: isDark ? { r: 36, g: 37, b: 43 } : { r: 226, g: 224, b: 222 },
+      bottomLeft: isDark ? { r: 26, g: 27, b: 32 } : { r: 234, g: 233, b: 231 },
+      bottomRight: isDark ? { r: 34, g: 35, b: 40 } : { r: 228, g: 226, b: 224 },
     },
     isDark
   );

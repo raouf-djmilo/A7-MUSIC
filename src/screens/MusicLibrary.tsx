@@ -33,7 +33,16 @@ import {
   isDownloadInterruptedError,
   resolveDownloadedMediaMode,
 } from '../services/downloadService';
+import { AdaptiveMediaSheet } from '../features/downloads/components/AdaptiveMediaSheet';
+import { CollectionDownloadSheet } from '../features/downloads/components/CollectionDownloadSheet';
 import { DownloadOptionsModal } from '../features/downloads/components/DownloadOptionsModal';
+import { LinkDownloaderModal } from '../features/downloads/components/LinkDownloaderModal';
+import { QueueManagerModal } from '../features/downloads/components/QueueManagerModal';
+import { hydratePersistentDownloadQueueOnBoot } from '../features/downloads/collections/collectionDownloadManager';
+import { isDownloadedAudioTrack } from '../features/downloads/core/sourceMetadataStore';
+import { useClipboardLinkDetector } from '../features/downloads/hooks/useClipboardLinkDetector';
+import { useUniversalLinkDownloader } from '../features/downloads/hooks/useUniversalLinkDownloader';
+import type { DownloadSegmentTab } from '../features/downloads/types/universalDownload.types';
 import { DynamicBottomSheet } from '../components/DynamicBottomSheet';
 import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
 import { ToastManager } from '../components/InAppToast';
@@ -77,6 +86,21 @@ export const MusicLibrary = () => {
   const lib = useLibraryData(isAr);
 
   const [activeSection, setActiveSection] = useState<LibrarySectionRoute | null>(null);
+  const [isQueueManagerOpen, setIsQueueManagerOpen] = useState(false);
+  const [requestedDownloadTab, setRequestedDownloadTab] = useState<{
+    tab: DownloadSegmentTab;
+    nonce: number;
+  } | null>(null);
+  const rootClipboard = useClipboardLinkDetector(activeSection === null);
+
+  const linkDownloader = useUniversalLinkDownloader(isAr, (targetTab) => {
+    setRequestedDownloadTab({ tab: targetTab, nonce: Date.now() });
+  });
+
+  // Hydrate unfinished persistent download queue cleanly on App Boot
+  useEffect(() => {
+    hydratePersistentDownloadQueueOnBoot().catch(() => { });
+  }, []);
 
   // Create Playlist Sheet
   const [showCreatePlaylist, setShowCreatePlaylist] = useState(false);
@@ -271,14 +295,40 @@ export const MusicLibrary = () => {
     [currentTrack?.videoId, playTrack, setPlayerModalVisible]
   );
 
-  const handlePlayAllDownloads = useCallback(() => {
-    if (lib.downloadedTracks.length === 0) return;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => { });
-    const queue = lib.downloadedTracks.map(downloadedTrackToQueueTrack);
-    useAudioStore.setState({ isOfflinePlayback: true });
-    playAlbumContext(queue, 0, isAr ? 'الموسيقى المحمّلة' : 'Downloaded Music');
-    setPlayerModalVisible(true);
-  }, [lib.downloadedTracks, playAlbumContext, setPlayerModalVisible, isAr]);
+  const handlePlayAllDownloads = useCallback(
+    (list?: DownloadedTrack[], shuffle = false) => {
+      // Strictly isolate Audio tracks so TikTok / X / Pinterest videos NEVER leak into Music Shuffle
+      const audioOnly = (list ?? lib.downloadedTracks).filter(isDownloadedAudioTrack);
+      if (audioOnly.length === 0) return;
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => { });
+      const queue = audioOnly.map(downloadedTrackToQueueTrack);
+      if (shuffle) {
+        for (let i = queue.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [queue[i], queue[j]] = [queue[j], queue[i]];
+        }
+        useAudioStore.setState({ isShuffle: true });
+      }
+      useAudioStore.setState({ isOfflinePlayback: true });
+      playAlbumContext(queue, 0, isAr ? 'الموسيقى المحمّلة' : 'Downloaded Music');
+      setPlayerModalVisible(true);
+    },
+    [lib.downloadedTracks, playAlbumContext, setPlayerModalVisible, isAr]
+  );
+
+  const handleOpenLinkDownloader = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
+    linkDownloader.openLinkModal();
+  }, [linkDownloader]);
+
+  const handleAnalyzeClipboardFromRoot = useCallback(
+    (url: string) => {
+      rootClipboard.dismissDetectedLink();
+      linkDownloader.openLinkModal(url);
+      linkDownloader.analyzeUrl(url);
+    },
+    [rootClipboard, linkDownloader]
+  );
 
   // ── Create Playlist Handlers ──
   const handleOpenCreatePlaylist = useCallback(() => {
@@ -418,6 +468,11 @@ export const MusicLibrary = () => {
         onOpenAlbum={handleOpenAlbum}
         onOpenArtist={handleOpenArtist}
         onOpenPlaylist={handleOpenPlaylist}
+        clipboardLink={rootClipboard.detectedLink}
+        onAnalyzeClipboardLink={handleAnalyzeClipboardFromRoot}
+        onDismissClipboardLink={rootClipboard.dismissDetectedLink}
+        onOpenLinkDownloader={handleOpenLinkDownloader}
+        onOpenQueueManager={() => setIsQueueManagerOpen(true)}
       />
 
       <LibrarySubScreenDeck
@@ -470,6 +525,9 @@ export const MusicLibrary = () => {
             onRedownloadCatalogItem={lib.redownloadCatalogItem}
             onRedownloadAllCloud={lib.redownloadAllCloud}
             onRemoveFromCloudCatalog={lib.removeFromCloudCatalog}
+            onOpenLinkDownloader={handleOpenLinkDownloader}
+            onOpenQueueManager={() => setIsQueueManagerOpen(true)}
+            requestedDownloadTab={requestedDownloadTab}
           />
         )}
       />
@@ -985,6 +1043,61 @@ export const MusicLibrary = () => {
             duration: 2200,
           });
         }}
+      />
+
+      {/* Dedicated Smart Link Hub Modal (opened from Library Root or Downloaded '+' button) */}
+      <LinkDownloaderModal
+        visible={linkDownloader.isLinkModalVisible}
+        urlInput={linkDownloader.urlInput}
+        onChangeUrl={linkDownloader.setUrlInput}
+        detectedPlatform={linkDownloader.detectedPlatform}
+        isResolving={linkDownloader.isResolving}
+        statusMessage={linkDownloader.statusMessage}
+        errorMessage={linkDownloader.errorMessage}
+        isDark={isDark}
+        isAr={isAr}
+        palette={palette}
+        onClose={linkDownloader.closeLinkModal}
+        onPressAnalyze={() => linkDownloader.analyzeUrl()}
+        onPressCancel={linkDownloader.cancelResolve}
+        onPressPaste={async () => {
+          const clip = await rootClipboard.readClipboardForPaste();
+          if (clip) {
+            linkDownloader.setUrlInput(clip);
+          }
+        }}
+        onPressClear={linkDownloader.clearInput}
+      />
+
+      {/* Adaptive Quality Sheet (Music Raw Master OR Multi-Quality Video + Photos/Files) */}
+      <AdaptiveMediaSheet
+        visible={linkDownloader.isSheetVisible}
+        media={linkDownloader.resolvedMedia}
+        isDark={isDark}
+        isAr={isAr}
+        palette={palette}
+        onClose={linkDownloader.closeSheet}
+        onConfirmDownload={linkDownloader.startDownload}
+      />
+
+      {/* Full Album & Playlist Preview Sheet (Spotify & Apple Music) */}
+      <CollectionDownloadSheet
+        visible={linkDownloader.isCollectionSheetVisible}
+        collection={linkDownloader.resolvedCollection}
+        isDark={isDark}
+        isAr={isAr}
+        palette={palette}
+        onClose={linkDownloader.closeCollectionSheet}
+        onConfirmDownload={linkDownloader.startCollectionDownloadAction}
+      />
+
+      {/* Virtualized Queue Manager Modal (1-by-1 / Fast 2x, Pause/Resume, Retry Failed) */}
+      <QueueManagerModal
+        visible={isQueueManagerOpen}
+        isDark={isDark}
+        isAr={isAr}
+        palette={palette}
+        onClose={() => setIsQueueManagerOpen(false)}
       />
     </View>
   );

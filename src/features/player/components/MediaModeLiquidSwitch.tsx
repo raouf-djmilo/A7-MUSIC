@@ -90,6 +90,7 @@ export interface MediaModeLiquidSwitchProps {
   onSelectCover: () => void;
   onSelectVideo: () => void;
   isLandscape?: boolean;
+  isDark?: boolean;
 }
 
 /**
@@ -98,8 +99,9 @@ export interface MediaModeLiquidSwitchProps {
  * any player cover diffusion gradient without harsh bright glare or dark slabs.
  */
 export const MediaModeLiquidSwitch: React.FC<MediaModeLiquidSwitchProps> = React.memo(
-  ({ mode, onSelectCover, onSelectVideo, isLandscape = false }) => {
-    const { isDark } = useTheme();
+  ({ mode, onSelectCover, onSelectVideo, isLandscape = false, isDark: isDarkProp }) => {
+    const { isDark: themeDark } = useTheme();
+    const isDark = isDarkProp ?? themeDark;
     const pillWidth = isLandscape ? 94 : 108;
     const pillHeight = isLandscape ? 28 : 32;
     const bubbleHeight = pillHeight - INNER_INSET * 2;

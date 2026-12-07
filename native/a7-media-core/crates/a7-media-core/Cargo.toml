@@ -1,0 +1,27 @@
+[package]
+name = "a7-media-core"
+version = "0.1.0"
+edition = "2021"
+description = "High-performance Rust media download, validation, tagging, waveform/loudness analysis, SQLite library, and localhost streaming proxy engine for A7 MUSIC."
+
+[lib]
+name = "a7_media_core"
+crate-type = ["staticlib", "cdylib", "lib"]
+
+[dependencies]
+uniffi = "0.28.3"
+tokio = { version = "1.41", features = ["rt-multi-thread", "fs", "io-util", "net", "sync", "time", "macros"] }
+tokio-util = { version = "0.7", features = ["sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "gzip", "brotli", "deflate"] }
+futures-util = "0.3"
+symphonia = { version = "0.5.4", default-features = false, features = ["aac", "alac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+lofty = "0.22.1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+url = "2.5"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[dev-dependencies]
+tempfile = "3.14"

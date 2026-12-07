@@ -425,6 +425,9 @@ const ALL_FRAMES_BRIDGE_SCRIPT = `
             } catch (e) {}
           }
         }
+        if (onlyIfPaused && (lastSubState.videoPaused === false || (isPlayerApiAvailable() && (player.getPlayerState && (player.getPlayerState() === 1 || player.getPlayerState() === 3))))) {
+          return;
+        }
         relayToEmbed('SET_USER_PAUSED', { userPaused: false });
         relayToEmbed('FORCE_PLAY', { onlyIfPaused: Boolean(onlyIfPaused) });
         if (isPlayerApiAvailable()) {
@@ -1298,7 +1301,7 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
         lastAppState = nextState;
 
         if (nextState === 'inactive') {
-          // Ensure silent keep-alive anchor is already spinning BEFORE 'background' arrives
+          // Arm silent keep-alive & begin background native handoff BEFORE UIKit suspends WebKit surfaces
           const store = useAudioStore.getState();
           if (
             store.backgroundAudioEnabled &&
@@ -1307,6 +1310,7 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
             store.activeEngine === 'youtube'
           ) {
             startSilentBackgroundKeepAlive().catch(() => {});
+            store.ensureBackgroundNativeHandoff?.();
           }
           return;
         }
@@ -1326,6 +1330,7 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
             store.currentTrack?.videoId
           ) {
             startSilentBackgroundKeepAlive().catch(() => {});
+            store.ensureBackgroundNativeHandoff?.();
             // Delayed fallback check after raw subframe DOM recovery (~260ms)
             const t = setTimeout(() => {
               const s = useAudioStore.getState();
@@ -1470,6 +1475,7 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
     useEffect(() => {
       if (activeEngine !== 'youtube' || !currentTrack?.videoId || !isPlaying) return;
       const timer = setInterval(() => {
+        if (Platform.OS === 'ios' && AppState.currentState !== 'active') return;
         const s = useAudioStore.getState();
         if (s.activeEngine !== 'youtube' || !s.isPlaying) return;
         injectHostCall(`window.__A7Host && window.__A7Host.pollProgress();`);

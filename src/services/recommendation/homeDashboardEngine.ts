@@ -1,21 +1,28 @@
 import type { Track } from '../../store/useAudioStore';
+import { getNativeMediaEngine } from '../../../modules/a7-media-engine/src';
 import {
   cleanArtistName,
   isFakeArtistChannel,
   searchYouTubeMusicAlbums,
-  searchYouTubeMusicWithArtist,
+  searchYouTubeMusicSongs,
   type ArtistAlbumItem,
-  type ArtistMatch,
 } from '../youtubeMusicService';
 import { getUniversalArtistAvatar, getUniversalStudioArtwork } from '../../utils/artworkHelper';
 import { getRegionProfile, getRegionSeedQueries } from '../regionService';
 import type { YouTubeAccountTasteProfile } from '../youtubeAccountSyncService';
-import { generateHomeRecommendationBatch, rankAndBlendHomeTracks } from './homeFeedBlender';
+import {
+  generateHomeRecommendationBatch,
+  rankAndBlendHomeTracks,
+  rankAndBlendHomeTracksAsync,
+} from './homeFeedBlender';
+import { buildUnifiedTasteVector } from './tasteAggregator';
 import { generateReactiveQuickPicks, seedQuickPicksPool } from './quickPicksEngine';
 import {
+  getAlbumsExtendedCache,
   getDashboardFeedCache,
   getInFlightDashboardFetch,
   isDashboardFeedFresh,
+  saveAlbumsExtendedCache,
   saveDashboardFeedCache,
   setInFlightDashboardFetch,
 } from './homeFeedCache';
@@ -438,6 +445,128 @@ function buildDynamicForYouMixes(
  * Modular, non-static Home Dashboard generator (Apple Music + YouTube Music architecture).
  * Executes zero YouTube Data API v3 quota calls (uses free InnerTube + local/YouTube cached taste).
  */
+function firePrewarmDashboardCovers(
+  quickPicks: Track[],
+  albums: ArtistAlbumItem[]
+): void {
+  const rust = getNativeMediaEngine();
+  if (!rust?.prewarmHomeCovers) return;
+  const seeds = [
+    ...quickPicks.slice(0, 6).map((t) => ({
+      videoId: t.videoId,
+      thumbnailUrl: t.thumbnail || '',
+      title: t.title || '',
+      artist: t.artist || '',
+    })),
+    ...albums.slice(0, 6).map((a) => ({
+      videoId: undefined,
+      thumbnailUrl: a.cover || '',
+      title: a.title || '',
+      artist: a.artist || '',
+    })),
+  ].filter((s) => Boolean(s.thumbnailUrl || s.title));
+  if (seeds.length > 0) {
+    rust.prewarmHomeCovers(JSON.stringify(seeds)).catch(() => 0);
+  }
+}
+
+function applyMixCoverSpecs(
+  rawMixes: HomeMixCollection[],
+  taste: UnifiedTasteVector,
+  resolvedPortraits: Record<string, string | null>
+): HomeMixCollection[] {
+  const usedTemplates = new Set<MixCoverTemplate>();
+  return rawMixes.map((mix, idx) => {
+    const coverSpec = buildMixCoverSpec({
+      mix,
+      mixIndex: idx,
+      preferredArtists: [...taste.topArtists, ...taste.horizonArtists],
+      resolvedPortraitsByArtist: resolvedPortraits,
+      usedTemplates,
+    });
+    return {
+      ...mix,
+      cover: coverSpec.artistPortraitUri || mix.cover,
+      coverSpec,
+    };
+  });
+}
+
+/**
+ * Zero-latency (<3ms) synchronous local dashboard bootstrap from history, likes, or active queue.
+ * Ensures Quick Picks & Made For You render immediately even on a cold cache miss while
+ * network/Rust streams load in parallel.
+ */
+export function buildInstantLocalDashboardFeed(params: {
+  uid?: string | null;
+  mood?: HomeMoodFilter;
+  activeTrack?: Track | null;
+  history?: Track[];
+  likedTrackIds?: string[];
+  likedTracks?: Track[];
+  followedArtists?: { id: string; name: string; avatar: string }[];
+  youtubeTaste?: YouTubeAccountTasteProfile | null;
+  seedTracks?: Track[];
+  learnedArtistScores?: Record<string, number>;
+}): HomeDashboardFeed | null {
+  const mood: HomeMoodFilter = params.mood || 'all';
+  const taste = buildUnifiedTasteVector(
+    {
+      uid: params.uid ?? null,
+      activeTrack: params.activeTrack,
+      history: params.history || [],
+      likedTrackIds: params.likedTrackIds || [],
+      likedTracks: params.likedTracks || [],
+      followedArtists: params.followedArtists || [],
+      youtubeTaste: params.youtubeTaste,
+    },
+    params.learnedArtistScores || {}
+  );
+
+  const localPool = deduplicateTracks(
+    [
+      ...(params.seedTracks || []),
+      ...taste.familiarPool,
+      ...(params.history || []),
+      ...(params.likedTracks || []),
+    ],
+    taste.excludedVideoIds
+  );
+
+  if (localPool.length < 3) return null;
+
+  const heroTracks = rankAndBlendHomeTracks(localPool, taste, params.activeTrack, 16);
+  const qpCandidates = localPool.filter((t) => t.videoId !== params.activeTrack?.videoId);
+  const quickPicks = qpCandidates.slice(0, 9);
+  const rawMixes = buildDynamicForYouMixes(
+    taste,
+    mood,
+    heroTracks,
+    localPool.slice(0, 14),
+    localPool.slice(4, 14),
+    [],
+    params.youtubeTaste
+  );
+  const forYouMixes = applyMixCoverSpecs(rawMixes, taste, {});
+
+  return {
+    mode: taste.mode,
+    scopeKey: taste.scopeKey,
+    mood,
+    heroTracks,
+    quickPicks,
+    forYouMixes,
+    albums: [],
+    newReleases: [],
+    artists: [],
+    musicVideos: [],
+    playlists: [],
+    exploreTracks: localPool.slice(0, 12),
+    generatedAt: 0, // Stale bootstrap marker so Phase 2 silently upgrades with live data
+    seedSummary: taste.topArtists[0] || 'Discovery',
+  };
+}
+
 export async function generateHomeDashboardFeed(
   taste: UnifiedTasteVector,
   options?: {
@@ -445,6 +574,7 @@ export async function generateHomeDashboardFeed(
     activeTrack?: Track | null;
     forceRefresh?: boolean;
     youtubeTaste?: YouTubeAccountTasteProfile | null;
+    onPartialFeed?: (feed: HomeDashboardFeed) => void;
   }
 ): Promise<HomeDashboardFeed> {
   const mood: HomeMoodFilter = options?.mood || 'all';
@@ -533,45 +663,233 @@ export async function generateHomeDashboardFeed(
           ? `${regionStation} emerging artists official`
           : `${rotatePick(MOOD_QUERY_FLAVORS.discover, taste.horizonCursor + 1, 'rising artists mix')} ${region?.countryName || ''}`.trim();
 
-    // Lean parallel fetch for Home Screen: Hero + Diverse 20 Albums For You + Explore/Unheard
-    const [
-      heroBatch,
-      albumsResA,
-      albumsResB,
-      exploreSearchRes,
-      unheardSearchRes,
-    ] = await Promise.all([
-      generateHomeRecommendationBatch(taste, {
+    const primarySongQuery =
+      taste.topArtists[0]
+        ? `${taste.topArtists[0]} official music`
+        : taste.horizonArtists[0]
+          ? `${taste.horizonArtists[0]} official music`
+          : regionTrending;
+
+    let heroTracks: Track[] = [];
+    let exploreRaw: Track[] = [];
+    let unheardRaw: Track[] = [];
+    let blendedExplore: Track[] = [];
+    let blendedUnheard: Track[] = [];
+    let quickPicks: Track[] = [];
+    let albums: ArtistAlbumItem[] = [];
+    let seedSummary = primaryArtist || 'Discovery';
+
+    // Native Rust HTTP/2 Accelerator Path (iPhone Dev Build / .ipa): fetches + parses + scores in Tokio off JS thread
+    const rust = getNativeMediaEngine();
+    let handledByRust = false;
+    if (rust?.fetchHomeBundleJson) {
+      try {
+        const rawBundle = await rust.fetchHomeBundleJson(
+          JSON.stringify({
+            seedVideoIds: taste.seedVideoIds.slice(0, 2),
+            songQueries: [primarySongQuery, exploreQuery, unheardQuery],
+            albumQueries: albumSeedB !== albumSeedA ? [albumSeedA, albumSeedB] : [albumSeedA],
+            excludedIds: Array.from(taste.excludedVideoIds),
+            artistWeights: taste.artistWeights,
+            horizonArtists: taste.horizonArtists,
+            horizonCursor: taste.horizonCursor,
+            epoch: taste.horizonCursor,
+            mood,
+            seedVideoId: options?.activeTrack?.videoId || taste.seedVideoIds[0] || '',
+            seedArtist: options?.activeTrack?.artist || '',
+            familiarTracks: taste.familiarPool,
+            familiarQuota: taste.mode === 'google_youtube' ? 4 : 2,
+            activeTrack: options?.activeTrack || null,
+          })
+        );
+        const parsed = JSON.parse(rawBundle) as {
+          heroTracks?: Track[];
+          quickPicks?: Track[];
+          exploreTracks?: Track[];
+          unheardTracks?: Track[];
+          albums?: ArtistAlbumItem[];
+        };
+
+        const rHero = deduplicateTracks(parsed?.heroTracks || [], taste.excludedVideoIds);
+        const rExplore = deduplicateTracks(parsed?.exploreTracks || [], taste.excludedVideoIds);
+        const rUnheard = deduplicateTracks(parsed?.unheardTracks || [], taste.excludedVideoIds);
+        const rAlbums = deduplicateAlbums(parsed?.albums || []).slice(0, 20);
+        const rQuickPicks = deduplicateTracks(parsed?.quickPicks || [], taste.excludedVideoIds).slice(0, 9);
+
+        if (rHero.length > 0 || rQuickPicks.length > 0 || rAlbums.length > 0) {
+          handledByRust = true;
+          heroTracks = rHero;
+          exploreRaw = rExplore;
+          unheardRaw = rUnheard;
+          blendedExplore = rExplore;
+          blendedUnheard = rUnheard;
+          albums = rAlbums;
+          quickPicks =
+            rQuickPicks.length > 0
+              ? rQuickPicks
+              : deduplicateTracks([...rUnheard, ...rExplore, ...rHero], taste.excludedVideoIds).slice(0, 9);
+        }
+      } catch {
+        handledByRust = false;
+      }
+    }
+
+    if (!handledByRust) {
+      // Streaming Progressive JS Path (Expo Go Live Preview + fallback):
+      // Emit each section immediately as its stream settles instead of blocking on all calls
+      let streamHero: Track[] = [];
+      let streamAlbumsA: ArtistAlbumItem[] = [];
+      let streamAlbumsB: ArtistAlbumItem[] = [];
+      let streamExplore: Track[] = [];
+      let streamUnheard: Track[] = [];
+      let flushQueued = false;
+
+      const buildInterleavedAlbums = (): ArtistAlbumItem[] => {
+        const interleaved: ArtistAlbumItem[] = [];
+        const maxLen = Math.max(streamAlbumsA.length, streamAlbumsB.length);
+        for (let i = 0; i < maxLen; i++) {
+          if (streamAlbumsA[i]) interleaved.push(streamAlbumsA[i]);
+          if (streamAlbumsB[i]) interleaved.push(streamAlbumsB[i]);
+        }
+        return deduplicateAlbums(interleaved).slice(0, 20);
+      };
+
+      const schedulePartialFlush = () => {
+        if (!options?.onPartialFeed || flushQueued) return;
+        flushQueued = true;
+        Promise.resolve().then(() => {
+          flushQueued = false;
+          const partialUnheard = deduplicateTracks(streamUnheard, taste.excludedVideoIds);
+          const partialExplore = deduplicateTracks(
+            [...streamExplore, ...partialUnheard],
+            taste.excludedVideoIds
+          );
+          const partialAlbums = buildInterleavedAlbums();
+          const partialPool = deduplicateTracks(
+            [...partialUnheard, ...partialExplore, ...streamHero, ...taste.familiarPool],
+            taste.excludedVideoIds
+          );
+          if (partialPool.length === 0 && partialAlbums.length === 0) return;
+
+          const activeId = options?.activeTrack?.videoId;
+          const partialPicks = partialPool.filter((t) => t.videoId !== activeId).slice(0, 9);
+          const partialHero = streamHero.length > 0 ? streamHero : partialPool.slice(0, 16);
+          const partialMixesRaw = buildDynamicForYouMixes(
+            taste,
+            mood,
+            deduplicateTracks([...partialHero, ...partialExplore], taste.excludedVideoIds),
+            partialExplore,
+            partialUnheard,
+            partialAlbums,
+            options?.youtubeTaste
+          );
+          const partialMixes = applyMixCoverSpecs(partialMixesRaw, taste, {});
+          options.onPartialFeed?.({
+            mode: taste.mode,
+            scopeKey: taste.scopeKey,
+            mood,
+            heroTracks: partialHero,
+            quickPicks: partialPicks,
+            forYouMixes: partialMixes,
+            albums: partialAlbums,
+            newReleases: [],
+            artists: [],
+            musicVideos: [],
+            playlists: [],
+            exploreTracks: partialExplore.slice(0, 12),
+            generatedAt: Date.now(),
+            seedSummary,
+          });
+        });
+      };
+
+      const heroBatchPromise = generateHomeRecommendationBatch(taste, {
         activeTrack: options?.activeTrack,
         forceRefresh: options?.forceRefresh,
         skipHorizonIncrement: true,
-      }),
-      searchYouTubeMusicAlbums(albumSeedA, 14).catch(() => [] as ArtistAlbumItem[]),
-      albumSeedB !== albumSeedA
-        ? searchYouTubeMusicAlbums(albumSeedB, 14).catch(() => [] as ArtistAlbumItem[])
-        : Promise.resolve([] as ArtistAlbumItem[]),
-      searchYouTubeMusicWithArtist(exploreQuery).catch(() => ({ artist: null, tracks: [] as Track[] })),
-      searchYouTubeMusicWithArtist(unheardQuery).catch(() => ({ artist: null, tracks: [] as Track[] })),
-    ]);
+      }).then((res) => {
+        streamHero = res.tracks || [];
+        seedSummary = primaryArtist || res.seedLabel || 'Discovery';
+        schedulePartialFlush();
+        return res;
+      });
 
-    const interleavedAlbums: ArtistAlbumItem[] = [];
-    const maxAlbumBatch = Math.max(albumsResA.length, albumsResB.length);
-    for (let i = 0; i < maxAlbumBatch; i++) {
-      if (albumsResA[i]) interleavedAlbums.push(albumsResA[i]);
-      if (albumsResB[i]) interleavedAlbums.push(albumsResB[i]);
+      const albumsAPromise = searchYouTubeMusicAlbums(albumSeedA, 14)
+        .catch(() => [] as ArtistAlbumItem[])
+        .then((res) => {
+          streamAlbumsA = res;
+          if (res.length > 0) schedulePartialFlush();
+          return res;
+        });
+
+      const albumsBPromise = (
+        albumSeedB !== albumSeedA
+          ? searchYouTubeMusicAlbums(albumSeedB, 14).catch(() => [] as ArtistAlbumItem[])
+          : Promise.resolve([] as ArtistAlbumItem[])
+      ).then((res) => {
+        streamAlbumsB = res;
+        if (res.length > 0) schedulePartialFlush();
+        return res;
+      });
+
+      const exploreSongsPromise = searchYouTubeMusicSongs(exploreQuery, 14)
+        .catch(() => [] as Track[])
+        .then((res) => {
+          streamExplore = res;
+          if (res.length > 0) schedulePartialFlush();
+          return res;
+        });
+
+      const unheardSongsPromise = searchYouTubeMusicSongs(unheardQuery, 14)
+        .catch(() => [] as Track[])
+        .then((res) => {
+          streamUnheard = res;
+          return res;
+        });
+
+      const [heroBatch, , , exploreTracksRes, unheardTracksRes] = await Promise.all([
+        heroBatchPromise,
+        albumsAPromise,
+        albumsBPromise,
+        exploreSongsPromise,
+        unheardSongsPromise,
+      ]);
+
+      albums = buildInterleavedAlbums();
+      heroTracks = heroBatch.tracks || [];
+      seedSummary = primaryArtist || heroBatch.seedLabel || 'Discovery';
+      unheardRaw = deduplicateTracks(unheardTracksRes || [], taste.excludedVideoIds);
+      exploreRaw = deduplicateTracks(
+        [...(exploreTracksRes || []), ...unheardRaw],
+        taste.excludedVideoIds
+      );
+      [blendedExplore, blendedUnheard] = await Promise.all([
+        rankAndBlendHomeTracksAsync(exploreRaw, taste, null, 24),
+        rankAndBlendHomeTracksAsync(unheardRaw, taste, null, 18),
+      ]);
+
+      const quickPicksCandidatePool = deduplicateTracks(
+        [...blendedUnheard, ...blendedExplore, ...heroTracks],
+        taste.excludedVideoIds
+      );
+      seedQuickPicksPool(taste.scopeKey, mood, quickPicksCandidatePool);
+
+      quickPicks = await generateReactiveQuickPicks({
+        seedTrack: options?.activeTrack || heroTracks[0] || null,
+        taste,
+        mood,
+        fallbackPool: quickPicksCandidatePool,
+        forceRefresh: options?.forceRefresh,
+        advanceRotation: Boolean(options?.forceRefresh),
+        skipNetwork: true,
+      });
+    } else {
+      const quickPicksCandidatePool = deduplicateTracks(
+        [...blendedUnheard, ...blendedExplore, ...heroTracks],
+        taste.excludedVideoIds
+      );
+      seedQuickPicksPool(taste.scopeKey, mood, quickPicksCandidatePool);
     }
-
-    const heroTracks = heroBatch.tracks || [];
-    const unheardRaw = deduplicateTracks(
-      unheardSearchRes?.tracks || [],
-      taste.excludedVideoIds
-    );
-    const exploreRaw = deduplicateTracks(
-      [...(exploreSearchRes?.tracks || []), ...unheardRaw],
-      taste.excludedVideoIds
-    );
-    const blendedExplore = rankAndBlendHomeTracks(exploreRaw, taste, null, 24);
-    const blendedUnheard = rankAndBlendHomeTracks(unheardRaw, taste, null, 18);
 
     // Feed real newly surfaced adjacent artists back into the self-learning graph
     const allNewTracks = [...heroTracks, ...exploreRaw];
@@ -583,33 +901,10 @@ export async function generateHomeDashboardFeed(
       ).catch(() => {});
     }
 
-    const quickPicksCandidatePool = deduplicateTracks(
-      [...blendedUnheard, ...blendedExplore, ...heroTracks],
-      taste.excludedVideoIds
-    );
-    seedQuickPicksPool(taste.scopeKey, mood, quickPicksCandidatePool);
-
-    const quickPicks = await generateReactiveQuickPicks({
-      seedTrack: options?.activeTrack || heroTracks[0] || null,
-      taste,
-      mood,
-      fallbackPool: quickPicksCandidatePool,
-      forceRefresh: options?.forceRefresh,
-      advanceRotation: Boolean(options?.forceRefresh),
-      skipNetwork: true,
-    });
-
-    const albums = deduplicateAlbums(interleavedAlbums).slice(0, 20);
-
-    const matchedArtists: ArtistMatch[] = [];
-    if (exploreSearchRes?.artist) matchedArtists.push(exploreSearchRes.artist);
-    if (unheardSearchRes?.artist) matchedArtists.push(unheardSearchRes.artist);
-
-    await preloadArtistPortraitCache().catch(() => {});
-    seedPortraitCacheFromMatches([
-      ...matchedArtists,
-      ...(options?.youtubeTaste?.subscribedArtists || []),
-    ]);
+    firePrewarmDashboardCovers(quickPicks, albums);
+    if (albums.length >= 12) {
+      saveAlbumsExtendedCache(taste.scopeKey, albums).catch(() => {});
+    }
 
     const resolvedPortraits: Record<string, string | null> = {};
 
@@ -627,47 +922,14 @@ export async function generateHomeDashboardFeed(
       options?.youtubeTaste
     );
 
-    // Resolve portraits only for lead artists surfaced in Made For You mixes
-    const mixExtraArtists = rawMixes
-      .map((m) =>
-        m.kind === 'artist_radio'
-          ? m.title.replace(/\s+(Radio|Spotlight|&\s*Similar)$/i, '').trim()
-          : cleanArtistName(m.tracks[0]?.artist || '')
-      )
-      .filter((n) => n && !resolvedPortraits[n.toLowerCase()]);
-
-    if (mixExtraArtists.length > 0) {
-      await Promise.all(
-        Array.from(new Set(mixExtraArtists)).slice(0, 4).map(async (artName) => {
-          const url = await resolveArtistPortraitForCoverAsync(artName).catch(() => null);
-          if (url) resolvedPortraits[artName.toLowerCase()] = url;
-        })
-      );
-    }
-
-    const usedTemplates = new Set<MixCoverTemplate>();
-    const forYouMixes = rawMixes.map((mix, idx) => {
-      const coverSpec = buildMixCoverSpec({
-        mix,
-        mixIndex: idx,
-        preferredArtists: [...taste.topArtists, ...taste.horizonArtists],
-        resolvedPortraitsByArtist: resolvedPortraits,
-        usedTemplates,
-      });
-      return {
-        ...mix,
-        cover: coverSpec.artistPortraitUri || mix.cover,
-        coverSpec,
-      };
-    });
-
-    const feed: HomeDashboardFeed = {
+    // Stage 1: Emit & immediately persist Stage 1 HomeDashboardFeed BEFORE waiting on portraits
+    const stage1Feed: HomeDashboardFeed = {
       mode: taste.mode,
       scopeKey: taste.scopeKey,
       mood,
       heroTracks,
       quickPicks,
-      forYouMixes,
+      forYouMixes: applyMixCoverSpecs(rawMixes, taste, resolvedPortraits),
       albums,
       newReleases: [],
       artists: [],
@@ -675,7 +937,50 @@ export async function generateHomeDashboardFeed(
       playlists: [],
       exploreTracks: blendedExplore.slice(0, 12),
       generatedAt: Date.now(),
-      seedSummary: primaryArtist || heroBatch.seedLabel || 'Discovery',
+      seedSummary,
+    };
+
+    if (options?.onPartialFeed) {
+      options.onPartialFeed(stage1Feed);
+    }
+    if (heroTracks.length > 0 || quickPicks.length > 0 || albums.length > 0) {
+      saveDashboardFeedCache(stage1Feed).catch(() => {});
+    }
+
+    // Stage 2 (Non-blocking Portrait Enrichment capped at 1.4s)
+    await Promise.race([
+      (async () => {
+        await preloadArtistPortraitCache().catch(() => {});
+        seedPortraitCacheFromMatches([
+          ...(options?.youtubeTaste?.subscribedArtists || []),
+        ]);
+
+        const mixExtraArtists = rawMixes
+          .map((m) =>
+            m.kind === 'artist_radio'
+              ? m.title.replace(/\s+(Radio|Spotlight|&\s*Similar)$/i, '').trim()
+              : cleanArtistName(m.tracks[0]?.artist || '')
+          )
+          .filter((n) => n && !resolvedPortraits[n.toLowerCase()]);
+
+        if (mixExtraArtists.length > 0) {
+          await Promise.all(
+            Array.from(new Set(mixExtraArtists)).slice(0, 4).map(async (artName) => {
+              const url = await resolveArtistPortraitForCoverAsync(artName).catch(() => null);
+              if (url) resolvedPortraits[artName.toLowerCase()] = url;
+            })
+          );
+        }
+      })(),
+      new Promise<void>((resolve) => setTimeout(resolve, 1400)),
+    ]);
+
+    const forYouMixes = applyMixCoverSpecs(rawMixes, taste, resolvedPortraits);
+
+    const feed: HomeDashboardFeed = {
+      ...stage1Feed,
+      forYouMixes,
+      generatedAt: Date.now(),
     };
 
     await saveDashboardFeedCache(feed);
@@ -697,11 +1002,20 @@ export async function generateHomeDashboardFeed(
 export async function fetchExtendedAlbumsForYou(
   seedArtists: string[],
   existingAlbums: ArtistAlbumItem[],
-  targetCount: number = 20
+  targetCount: number = 20,
+  scopeKey: string = 'guest'
 ): Promise<ArtistAlbumItem[]> {
   const dedupedExisting = deduplicateAlbums(existingAlbums || []);
   if (dedupedExisting.length >= targetCount) {
     return dedupedExisting.slice(0, targetCount);
+  }
+
+  const cachedExtended = await getAlbumsExtendedCache(scopeKey).catch(() => null);
+  if (cachedExtended && cachedExtended.length > 0) {
+    const mergedFromCache = deduplicateAlbums([...dedupedExisting, ...cachedExtended]);
+    if (mergedFromCache.length >= targetCount) {
+      return mergedFromCache.slice(0, targetCount);
+    }
   }
 
   const queries: string[] = [];
@@ -730,5 +1044,9 @@ export async function fetchExtendedAlbumsForYou(
     }
   }
 
-  return deduplicateAlbums(merged).slice(0, targetCount);
+  const finalAlbums = deduplicateAlbums(merged).slice(0, targetCount);
+  if (finalAlbums.length > 0) {
+    saveAlbumsExtendedCache(scopeKey, finalAlbums).catch(() => {});
+  }
+  return finalAlbums;
 }

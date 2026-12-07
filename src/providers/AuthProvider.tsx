@@ -33,6 +33,7 @@ import {
   resetInfiniteRadioSession,
   setRecommendationUserScope,
 } from '../services/infiniteRecommendationEngine';
+import { clearHomeFeedCache } from '../services/recommendation';
 import { flushListeningSecondsToFirebase } from '../services/listeningTimeService';
 
 export type User = {
@@ -469,6 +470,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       if (uidToClear) {
         await clearGoogleOAuthTokens(uidToClear).catch(() => {});
         await clearYouTubeTasteCache(uidToClear).catch(() => {});
+        await clearHomeFeedCache(uidToClear).catch(() => {});
       }
 
       await signOut(auth);

@@ -43,6 +43,7 @@ export const LibrarySubScreenDeck: React.FC<LibrarySubScreenDeckProps> = React.m
     const widthSV = useSharedValue(width);
     const dirSV = useSharedValue(isAr ? -1 : 1);
     const progress = useSharedValue(activeSection ? 1 : 0);
+    const isClosingSV = useSharedValue(false);
 
     useEffect(() => {
       widthSV.value = width;
@@ -55,9 +56,11 @@ export const LibrarySubScreenDeck: React.FC<LibrarySubScreenDeckProps> = React.m
     useEffect(() => {
       cancelAnimation(progress);
       if (activeSection) {
+        isClosingSV.value = false;
         setMountedSection(activeSection);
         progress.value = withSpring(1, DECK_SPRING);
       } else if (mountedSection) {
+        isClosingSV.value = true;
         progress.value = withTiming(
           0,
           { duration: 220, easing: Easing.out(Easing.cubic) },
@@ -68,11 +71,14 @@ export const LibrarySubScreenDeck: React.FC<LibrarySubScreenDeckProps> = React.m
           }
         );
       }
-    }, [activeSection, mountedSection, progress]);
+    }, [activeSection, mountedSection, progress, isClosingSV]);
 
     const panBackGesture = Gesture.Pan()
-      .activeOffsetX(isAr ? [-24, -999] : [24, 999])
-      .failOffsetY([-10, 10])
+      .activeOffsetX(isAr ? [-28, -999] : [28, 999])
+      .failOffsetY([-12, 12])
+      .onStart(() => {
+        isClosingSV.value = false;
+      })
       .onUpdate((e) => {
         const w = Math.max(widthSV.value, 320);
         const signedDrag = isAr ? -e.translationX : e.translationX;
@@ -85,6 +91,7 @@ export const LibrarySubScreenDeck: React.FC<LibrarySubScreenDeckProps> = React.m
         const signedDrag = isAr ? -e.translationX : e.translationX;
         const shouldPop = signedDrag > w * 0.28 || signedVel > 650;
         if (shouldPop) {
+          isClosingSV.value = true;
           progress.value = withTiming(
             0,
             { duration: 190, easing: Easing.out(Easing.cubic) },
@@ -95,6 +102,12 @@ export const LibrarySubScreenDeck: React.FC<LibrarySubScreenDeckProps> = React.m
             }
           );
         } else {
+          progress.value = withSpring(1, DECK_SPRING);
+        }
+      })
+      .onFinalize(() => {
+        // Recover cleanly if gesture was cancelled/interrupted mid-swipe so the deck NEVER freezes half-open!
+        if (!isClosingSV.value && progress.value < 0.995) {
           progress.value = withSpring(1, DECK_SPRING);
         }
       });
@@ -113,7 +126,10 @@ export const LibrarySubScreenDeck: React.FC<LibrarySubScreenDeckProps> = React.m
 
     return (
       <GestureDetector gesture={panBackGesture}>
-        <Animated.View style={[styles.overlayDeck, slideStyle]}>
+        <Animated.View
+          pointerEvents={activeSection ? 'auto' : 'none'}
+          style={[styles.overlayDeck, slideStyle]}
+        >
           {renderSection(mountedSection)}
         </Animated.View>
       </GestureDetector>

@@ -30,6 +30,7 @@ export interface CachedArtworkProps {
   isDark?: boolean;
   priority?: 'low' | 'normal' | 'high';
   allowDownscaling?: boolean;
+  transition?: number;
   fallbackIcon?: keyof typeof Ionicons.glyphMap;
   fallbackIconSize?: number;
 }
@@ -68,6 +69,7 @@ export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
     isDark: isDarkProp,
     priority = 'high',
     allowDownscaling = false,
+    transition = 110,
     fallbackIcon = 'musical-note',
     fallbackIconSize = 22,
   }) => {
@@ -100,9 +102,9 @@ export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
         }
       };
 
+      if (recoveredUri) addUrl(recoveredUri);
       addUrl(source);
       addUrl(uri);
-      if (recoveredUri) addUrl(recoveredUri);
       return list;
     }, [source, uri, recoveredUri]);
 
@@ -247,7 +249,20 @@ export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
             priority={priority}
             allowDownscaling={allowDownscaling}
             cachePolicy="memory-disk"
-            transition={110}
+            transition={transition}
+            onLoad={(e) => {
+              const w = e?.source?.width ?? 0;
+              const h = e?.source?.height ?? 0;
+              if (
+                currentUri &&
+                (currentUri.includes('ytimg.com') || currentUri.includes('youtube.com')) &&
+                w > 0 &&
+                h > 0 &&
+                (w <= 160 || h <= 120)
+              ) {
+                handleTierError();
+              }
+            }}
             onError={handleTierError}
           />
         )}

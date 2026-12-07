@@ -17,7 +17,9 @@ import { useAudioStore } from '../../../store/useAudioStore';
 import { useDynamicOrientationMotion } from '../../../hooks/useDynamicOrientationMotion';
 import type { CoverFlowMusicCarouselProps } from '../types/home.types';
 import { wrapCircularIndex } from '../utils/homeTrackUtils';
-import { getUniversalStudioArtworkSource } from '../../../utils/artworkHelper';
+import { getUniversalStudioArtworkSource, prewarmSmartCoverNativeAsync } from '../../../utils/artworkHelper';
+import { prewarmCoverPalette } from '../../../services/coverColorExtractor';
+import { downloadService } from '../../../services/downloadService';
 import { LiquidGlassDiscCard } from './LiquidGlassDiscCard';
 
 // Snappy critically-damped Apple spring -> crisp response with zero tail wobble
@@ -202,10 +204,12 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
 
   const prefetchNeighborhoodArtwork = useCallback(
     (centerArrayIdx: number, list: typeof tracks) => {
-      for (let delta = -5; delta <= 5; delta++) {
-        if (delta === 0) continue;
+      // Ordered center-first so focused track's cover & colors warm first (<1ms cache hits)
+      const offsets = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5];
+      for (const delta of offsets) {
         const neighbor = list[centerArrayIdx + delta];
-        if (neighbor?.thumbnail) {
+        if (!neighbor) continue;
+        if (neighbor.thumbnail) {
           const sources = getUniversalStudioArtworkSource(
             neighbor.thumbnail,
             neighbor.title,
@@ -217,7 +221,23 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
             typeof sources?.[0] === 'string' ? sources[0] : (sources?.[0] as any)?.uri;
           if (firstUrl) {
             Image.prefetch(firstUrl).catch(() => {});
+            if (Math.abs(delta) <= 2) {
+              prewarmCoverPalette(firstUrl, {
+                videoId: neighbor.videoId,
+                title: neighbor.title,
+                artist: neighbor.artist,
+              });
+            }
           }
+        }
+        // Native Rust parallel verification + SQLite artwork & palette pre-cache
+        if (Math.abs(delta) <= 2) {
+          prewarmSmartCoverNativeAsync({
+            videoId: neighbor.videoId,
+            thumbnail: neighbor.thumbnail,
+            title: neighbor.title,
+            artist: neighbor.artist,
+          }).catch(() => {});
         }
       }
     },
@@ -263,6 +283,9 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
 
       checkBidirectionalBuffer(clampedVPos, count, curOrigin);
       prefetchNeighborhoodArtwork(arrayIdx, currentTracks);
+      if (targetTrack.videoId && !targetTrack.videoId.startsWith('http')) {
+        downloadService.prewarmOnlineTrackForNativeProxy(targetTrack).catch(() => {});
+      }
 
       if (cardChanged) {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});

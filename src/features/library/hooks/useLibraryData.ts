@@ -179,6 +179,26 @@ export function useLibraryData(isAr: boolean) {
     return list;
   }, [savedLibraryTracks, guestLikedTracks, firebaseSavedTracks, likedTrackIds, firebaseLikesSynced, sortMode, user?.id, youtubeProfile]);
 
+  // Helper to identify Spotify/Apple Music imported collections (show ONLY downloaded tracks)
+  const isImportedCollectionId = (id?: string | null): boolean =>
+    Boolean(
+      id &&
+        (id.startsWith('sp_alb_') ||
+          id.startsWith('sp_pl_') ||
+          id.startsWith('am_alb_') ||
+          id.startsWith('am_pl_'))
+    );
+
+  const downloadedAudioMap = useMemo(() => {
+    const map = new Map<string, DownloadedTrack>();
+    for (const d of downloadedTracks) {
+      if (d?.videoId && d.audioLocalUri) {
+        map.set(d.videoId, d);
+      }
+    }
+    return map;
+  }, [downloadedTracks]);
+
   // ── 2. Playlists (saved playlists + custom user playlists) ──
   const allPlaylists = useMemo<LibraryPlaylistItem[]>(() => {
     const seenIds = new Set<string>();
@@ -187,15 +207,37 @@ export function useLibraryData(isAr: boolean) {
     for (const sc of savedCollections) {
       if (sc.type !== 'playlist' && sc.type !== 'mix') continue;
       if (seenIds.has(sc.id)) continue;
+
+      let resolvedTracks = Array.isArray(sc.tracks) ? sc.tracks : [];
+      if (isImportedCollectionId(sc.id)) {
+        // Show ONLY tracks actually downloaded on device, each with its own individual cover art!
+        resolvedTracks = resolvedTracks
+          .filter((tr) => Boolean(tr?.videoId && downloadedAudioMap.has(tr.videoId)))
+          .map((tr) => {
+            const dl = downloadedAudioMap.get(tr.videoId)!;
+            return {
+              ...tr,
+              title: dl.title || tr.title,
+              artist: dl.artist || tr.artist,
+              album: dl.album || tr.album,
+              thumbnail: dl.artworkLocalUri || dl.thumbnail || tr.thumbnail,
+              audioUrl: dl.audioLocalUri,
+              offlineMode: 'audio' as const,
+              duration: dl.duration || tr.duration,
+            };
+          });
+        if (resolvedTracks.length === 0) continue;
+      }
+
       seenIds.add(sc.id);
       merged.push({
         id: sc.id,
         name: sc.title,
         artist: sc.artist,
-        cover: sc.cover || sc.tracks?.[0]?.thumbnail || '',
+        cover: sc.cover || resolvedTracks[0]?.thumbnail || '',
         coverSpec: sc.coverSpec,
         mixKind: sc.mixKind,
-        tracks: Array.isArray(sc.tracks) ? sc.tracks : [],
+        tracks: resolvedTracks,
         isCustomFirebase: false,
       });
     }
@@ -235,7 +277,7 @@ export function useLibraryData(isAr: boolean) {
       return [...merged].sort((a, b) => a.name.localeCompare(b.name));
     }
     return merged;
-  }, [savedCollections, playlists, sortMode, user?.id, youtubeProfile, isAr]);
+  }, [savedCollections, playlists, sortMode, user?.id, youtubeProfile, isAr, downloadedAudioMap]);
 
   // ── 3. Albums (explicitly '+' saved collections + albums grouped from liked songs) ──
   const albums = useMemo<LibraryAlbumItem[]>(() => {
@@ -246,18 +288,54 @@ export function useLibraryData(isAr: boolean) {
       if (sc.type !== 'album' && sc.type !== 'single' && sc.type !== 'ep') continue;
       const normKey = `${sc.title.toLowerCase().trim()}::${sc.artist.toLowerCase().trim()}`;
       if (seenKeys.has(sc.id) || seenKeys.has(normKey)) continue;
+
+      let resolvedTracks = Array.isArray(sc.tracks) ? sc.tracks : [];
+      if (isImportedCollectionId(sc.id)) {
+        // Show ONLY tracks actually downloaded on device, keeping official Album cover & identity!
+        resolvedTracks = resolvedTracks
+          .filter((tr) => Boolean(tr?.videoId && downloadedAudioMap.has(tr.videoId)))
+          .map((tr) => {
+            const dl = downloadedAudioMap.get(tr.videoId)!;
+            return {
+              ...tr,
+              title: dl.title || tr.title,
+              artist: dl.artist || tr.artist,
+              album: dl.album || tr.album,
+              thumbnail: dl.artworkLocalUri || dl.thumbnail || tr.thumbnail,
+              audioUrl: dl.audioLocalUri,
+              offlineMode: 'audio' as const,
+              duration: dl.duration || tr.duration,
+            };
+          });
+        if (resolvedTracks.length === 0) continue;
+      }
+
       seenKeys.add(sc.id);
       seenKeys.add(normKey);
       items.push({
         id: sc.id,
         title: sc.title,
         artist: sc.artist,
-        cover: sc.cover || sc.tracks?.[0]?.thumbnail || '',
+        cover: sc.cover || resolvedTracks[0]?.thumbnail || '',
         type: sc.type,
         year: sc.year,
-        tracks: Array.isArray(sc.tracks) ? sc.tracks : [],
+        tracks: resolvedTracks,
       });
     }
+
+    const stableUnicodeId = (prefix: string, raw: string): string => {
+      let h = 2166136261;
+      for (let i = 0; i < raw.length; i++) {
+        h ^= raw.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      const slug = raw
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 24);
+      return `${prefix}-${slug || 'u'}-${(h >>> 0).toString(36)}`;
+    };
 
     const groupedByArtist = new Map<string, LibraryAlbumItem>();
     for (const tr of songs) {
@@ -270,7 +348,7 @@ export function useLibraryData(isAr: boolean) {
       const key = `${albumTitle.toLowerCase()}::${artistName.toLowerCase()}`;
       if (!groupedByArtist.has(key)) {
         groupedByArtist.set(key, {
-          id: tr.albumId || `alb-${artistName.toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
+          id: tr.albumId || stableUnicodeId('alb', key),
           title: albumTitle,
           artist: artistName,
           cover: tr.thumbnail || '',
@@ -286,6 +364,8 @@ export function useLibraryData(isAr: boolean) {
     for (const derived of groupedByArtist.values()) {
       const normKey = `${derived.title.toLowerCase().trim()}::${derived.artist.toLowerCase().trim()}`;
       if (seenKeys.has(derived.id) || seenKeys.has(normKey)) continue;
+      seenKeys.add(derived.id);
+      seenKeys.add(normKey);
       items.push(derived);
     }
 
@@ -296,7 +376,7 @@ export function useLibraryData(isAr: boolean) {
       return [...items].sort((a, b) => a.artist.localeCompare(b.artist));
     }
     return items;
-  }, [savedCollections, songs, isAr, sortMode]);
+  }, [savedCollections, songs, isAr, sortMode, downloadedAudioMap]);
 
   // ── 4. Artists (followed artists + deduplicated artists present in library songs & albums) ──
   const artists = useMemo<LibraryArtistItem[]>(() => {

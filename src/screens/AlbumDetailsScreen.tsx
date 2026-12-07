@@ -36,6 +36,7 @@ import { useMiniPlayerBottomGap } from '../hooks/useMiniPlayerBottomGap';
 import { useDockScrollTracker } from '../utils/scrollDockTracker';
 import {
   downloadService,
+  resolveDownloadedMediaMode,
   useDownloadStore,
   type DownloadMediaMode,
 } from '../services/downloadService';
@@ -168,21 +169,21 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
   const [details, setDetails] = useState<PlaylistAlbumDetails | null>(
     initialTracks.length > 0
       ? {
-          id: rawListId || '',
-          title: initialTitle,
-          artist: initialArtist,
-          cover: initialCover,
-          year: album?.year,
-          trackCount: initialTracks.length,
-          totalDurationMs: initialTracks.reduce((acc, t) => acc + (t.duration || 0), 0),
-          type:
-            initialCollectionType === 'mix' || initialCollectionType === 'playlist'
-              ? 'playlist'
-              : initialCollectionType === 'single' || initialCollectionType === 'ep'
+        id: rawListId || '',
+        title: initialTitle,
+        artist: initialArtist,
+        cover: initialCover,
+        year: album?.year,
+        trackCount: initialTracks.length,
+        totalDurationMs: initialTracks.reduce((acc, t) => acc + (t.duration || 0), 0),
+        type:
+          initialCollectionType === 'mix' || initialCollectionType === 'playlist'
+            ? 'playlist'
+            : initialCollectionType === 'single' || initialCollectionType === 'ep'
               ? 'single'
               : 'album',
-          tracks: initialTracks,
-        }
+        tracks: initialTracks,
+      }
       : null
   );
   const [loading, setLoading] = useState(initialTracks.length === 0);
@@ -221,8 +222,8 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
           initialCollectionType === 'mix' || initialCollectionType === 'playlist'
             ? 'playlist'
             : initialCollectionType === 'single' || initialCollectionType === 'ep'
-            ? 'single'
-            : 'album'
+              ? 'single'
+              : 'album'
         );
         if (mounted) {
           setDetails(res);
@@ -240,16 +241,61 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
     };
   }, [rawListId, initialTitle, initialArtist, initialCover, initialCollectionType, initialTracks.length]);
 
+  const liveSavedCollection = useMemo(
+    () => (rawListId ? savedCollections.find((sc) => sc.id === rawListId) || null : null),
+    [savedCollections, rawListId]
+  );
+
+  const isImportedOfflineCollection = Boolean(
+    rawListId &&
+      (rawListId.startsWith('sp_alb_') ||
+        rawListId.startsWith('sp_pl_') ||
+        rawListId.startsWith('am_alb_') ||
+        rawListId.startsWith('am_pl_'))
+  );
+
   const tracks = useMemo(() => {
     const rawList =
-      details?.tracks && details.tracks.length > 0 ? details.tracks : initialTracks;
+      isImportedOfflineCollection && liveSavedCollection?.tracks
+        ? liveSavedCollection.tracks
+        : details?.tracks && details.tracks.length > 0
+          ? details.tracks
+          : liveSavedCollection?.tracks && liveSavedCollection.tracks.length > 0
+            ? liveSavedCollection.tracks
+            : initialTracks;
+    const dlById = new Map(downloadedTracks.map((d) => [d.videoId, d]));
     const seen = new Set<string>();
-    return rawList.filter((tr) => {
-      if (!tr?.videoId || seen.has(tr.videoId)) return false;
-      seen.add(tr.videoId);
-      return true;
-    });
-  }, [details?.tracks, initialTracks]);
+    return rawList
+      .filter((tr) => {
+        if (!tr?.videoId || seen.has(tr.videoId)) return false;
+        // For imported Spotify / Apple Music collections, show ONLY tracks downloaded on device!
+        if (isImportedOfflineCollection && !dlById.get(tr.videoId)?.audioLocalUri) {
+          return false;
+        }
+        seen.add(tr.videoId);
+        return true;
+      })
+      .map((tr) => {
+        const dl = dlById.get(tr.videoId);
+        if (!dl) return tr;
+        return {
+          ...tr,
+          title: dl.title || tr.title,
+          artist: dl.artist || tr.artist,
+          album: dl.album || tr.album,
+          audioUrl: dl.audioLocalUri || tr.audioUrl,
+          videoUrl: dl.videoLocalUri || tr.videoUrl,
+          thumbnail: dl.artworkLocalUri || dl.thumbnail || tr.thumbnail,
+          offlineMode: resolveDownloadedMediaMode(dl),
+        };
+      });
+  }, [
+    isImportedOfflineCollection,
+    details?.tracks,
+    liveSavedCollection?.tracks,
+    initialTracks,
+    downloadedTracks,
+  ]);
 
   const displayTitle = details?.title || initialTitle;
   const displayArtist = details?.artist || initialArtist;
@@ -304,37 +350,37 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
     () =>
       isDark
         ? {
-            baseBg: backdropPalette?.baseBg || '#0B0D12',
-            primaryText: '#FFFFFF',
-            secondaryText: 'rgba(255, 255, 255, 0.80)',
-            mutedText: 'rgba(255, 255, 255, 0.64)',
-            divider: 'rgba(255, 255, 255, 0.14)',
-            coverBorder: 'rgba(255, 255, 255, 0.18)',
-            glassBtnBg: 'rgba(255, 255, 255, 0.14)',
-            glassBtnBorder: 'rgba(255, 255, 255, 0.24)',
-            playPillBg: '#FFFFFF',
-            playPillText: '#111827',
-            stickyBarBg: 'rgba(12, 14, 20, 0.58)',
-            sheetBg: 'rgba(22, 25, 34, 0.94)',
-            activeRowBg: 'rgba(255, 255, 255, 0.10)',
-            savedAccentBg: 'rgba(255, 255, 255, 0.24)',
-          }
+          baseBg: backdropPalette?.baseBg || '#0B0D12',
+          primaryText: '#FFFFFF',
+          secondaryText: 'rgba(255, 255, 255, 0.80)',
+          mutedText: 'rgba(255, 255, 255, 0.64)',
+          divider: 'rgba(255, 255, 255, 0.14)',
+          coverBorder: 'rgba(255, 255, 255, 0.18)',
+          glassBtnBg: 'rgba(255, 255, 255, 0.14)',
+          glassBtnBorder: 'rgba(255, 255, 255, 0.24)',
+          playPillBg: '#FFFFFF',
+          playPillText: '#111827',
+          stickyBarBg: 'rgba(12, 14, 20, 0.58)',
+          sheetBg: 'rgba(22, 25, 34, 0.94)',
+          activeRowBg: 'rgba(255, 255, 255, 0.10)',
+          savedAccentBg: 'rgba(255, 255, 255, 0.24)',
+        }
         : {
-            baseBg: backdropPalette?.baseBg || '#E9EEF6',
-            primaryText: '#0F172A',
-            secondaryText: 'rgba(15, 23, 42, 0.80)',
-            mutedText: 'rgba(15, 23, 42, 0.66)',
-            divider: 'rgba(15, 23, 42, 0.12)',
-            coverBorder: 'rgba(15, 23, 42, 0.12)',
-            glassBtnBg: 'rgba(255, 255, 255, 0.44)',
-            glassBtnBorder: 'rgba(255, 255, 255, 0.65)',
-            playPillBg: '#0F172A',
-            playPillText: '#FFFFFF',
-            stickyBarBg: 'rgba(255, 255, 255, 0.72)',
-            sheetBg: 'rgba(255, 255, 255, 0.96)',
-            activeRowBg: 'rgba(15, 23, 42, 0.07)',
-            savedAccentBg: 'rgba(15, 23, 42, 0.14)',
-          },
+          baseBg: backdropPalette?.baseBg || '#E9EEF6',
+          primaryText: '#0F172A',
+          secondaryText: 'rgba(15, 23, 42, 0.80)',
+          mutedText: 'rgba(15, 23, 42, 0.66)',
+          divider: 'rgba(15, 23, 42, 0.12)',
+          coverBorder: 'rgba(15, 23, 42, 0.12)',
+          glassBtnBg: 'rgba(255, 255, 255, 0.44)',
+          glassBtnBorder: 'rgba(255, 255, 255, 0.65)',
+          playPillBg: '#0F172A',
+          playPillText: '#FFFFFF',
+          stickyBarBg: 'rgba(255, 255, 255, 0.72)',
+          sheetBg: 'rgba(255, 255, 255, 0.96)',
+          activeRowBg: 'rgba(15, 23, 42, 0.07)',
+          savedAccentBg: 'rgba(15, 23, 42, 0.14)',
+        },
     [isDark, backdropPalette?.baseBg]
   );
 
@@ -368,7 +414,7 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
     () =>
       Boolean(
         currentTrack?.videoId &&
-          tracks.some((tr) => tr.videoId === currentTrack.videoId)
+        tracks.some((tr) => tr.videoId === currentTrack.videoId)
       ),
     [currentTrack?.videoId, tracks]
   );
@@ -433,8 +479,8 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
           ? 'تمت الإضافة إلى مكتبتك'
           : 'Added to Your Library'
         : isAr
-        ? 'تمت الإزالة من مكتبتك'
-        : 'Removed from Your Library'
+          ? 'تمت الإزالة من مكتبتك'
+          : 'Removed from Your Library'
     );
   }, [
     toggleSaveCollection,
@@ -668,8 +714,8 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
                 ? 'إيقاف'
                 : 'Pause'
               : isAr
-              ? 'تشغيل'
-              : 'Play'}
+                ? 'تشغيل'
+                : 'Play'}
           </Text>
         </TouchableOpacity>
 
@@ -1137,8 +1183,8 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
                     ? 'إزالة من المكتبة'
                     : 'Remove from Library'
                   : isAr
-                  ? 'إضافة إلى المكتبة'
-                  : 'Add to Library'}
+                    ? 'إضافة إلى المكتبة'
+                    : 'Add to Library'}
               </Text>
             </TouchableOpacity>
 
@@ -1263,8 +1309,8 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
                       ? 'إزالة من المفضلة'
                       : 'Remove from Favorites'
                     : isAr
-                    ? 'إضافة إلى المفضلة'
-                    : 'Add to Favorites'}
+                      ? 'إضافة إلى المفضلة'
+                      : 'Add to Favorites'}
                 </Text>
               </TouchableOpacity>
 
@@ -1320,12 +1366,12 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
                           ? `جاري التحميل... ${Math.round((dlState?.progress || 0) * 100)}%`
                           : `Downloading... ${Math.round((dlState?.progress || 0) * 100)}%`
                         : isTrackDownloaded
-                        ? isAr
-                          ? 'إدارة التحميل (ترقية / حذف)'
-                          : 'Manage Offline Download'
-                        : isAr
-                        ? 'تحميل على الهاتف (أوفلاين)'
-                        : 'Download for Offline'}
+                          ? isAr
+                            ? 'إدارة التحميل (ترقية / حذف)'
+                            : 'Manage Offline Download'
+                          : isAr
+                            ? 'تحميل على الهاتف (أوفلاين)'
+                            : 'Download for Offline'}
                     </Text>
                   </TouchableOpacity>
                 );

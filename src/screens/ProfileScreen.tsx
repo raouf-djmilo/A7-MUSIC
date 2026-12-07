@@ -400,7 +400,7 @@ export const ProfileScreen = () => {
       for (const sample of details.tracks.slice(0, 4)) {
         recordUserSignal(sample, 'like').catch(() => {});
       }
-      resetInfiniteRadioSession();
+      resetInfiniteRadioSession({ clearPersistedHomeCache: true });
 
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       ToastManager.show({
@@ -464,7 +464,7 @@ export const ProfileScreen = () => {
           await musicDnaService.seedTasteTracks(tracks.slice(0, 10));
           await recordUserSignal(tracks[0], 'like').catch(() => {});
         }
-        resetInfiniteRadioSession();
+        resetInfiniteRadioSession({ clearPersistedHomeCache: true });
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       } finally {
         setCalibratingArtist(null);

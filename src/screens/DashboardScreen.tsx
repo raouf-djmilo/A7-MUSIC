@@ -375,7 +375,7 @@ export const DashboardScreen: React.FC = () => {
                 </View>
               )}
 
-              {isDeferredReady && dashboardFeed ? (
+              {(isDeferredReady || Boolean(dashboardFeed)) && dashboardFeed ? (
                 <>
                   <HomeQuickPicksContainer
                     initialTracks={dashboardFeed.quickPicks}
@@ -388,7 +388,7 @@ export const DashboardScreen: React.FC = () => {
                     onPlayTrack={handlePlaySectionTrack}
                   />
 
-                  {isEditorialReady ? (
+                  {isEditorialReady || Boolean(dashboardFeed.forYouMixes?.length || dashboardFeed.albums?.length) ? (
                     <HomeEditorialRails
                       feed={dashboardFeed}
                       isAr={isAr}
@@ -409,6 +409,7 @@ export const DashboardScreen: React.FC = () => {
         visible={albumsWindowVisible}
         albums={dashboardFeed?.albums || []}
         seedArtists={albumsModalSeedArtists}
+        scopeKey={user?.id || 'guest'}
         isAr={isAr}
         onClose={() => setAlbumsWindowVisible(false)}
         onSelectAlbum={handleOpenCollection}

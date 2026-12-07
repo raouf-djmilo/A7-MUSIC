@@ -25,6 +25,9 @@ import {
 } from '../../../services/downloadService';
 import { getUniversalStudioArtwork } from '../../../utils/artworkHelper';
 import { cleanArtistName } from '../../../services/youtubeMusicService';
+import { isValidYouTubeId } from '../../../services/streamProbeService';
+import { ToastManager } from '../../../components/InAppToast';
+import { shareLocalMediaFile } from '../core/mediaExportService';
 import type { Track } from '../../../store/useAudioStore';
 
 interface DownloadOptionsModalProps {
@@ -85,6 +88,7 @@ export const DownloadOptionsModal: React.FC<DownloadOptionsModalProps> = React.m
     const hasAudio = Boolean(downloadedTrack?.audioLocalUri);
     const hasVideo = Boolean(downloadedTrack?.videoLocalUri);
     const isFull = hasAudio && hasVideo;
+    const isExternalSource = Boolean(track?.videoId && !isValidYouTubeId(track.videoId));
 
     const isInFlight =
       activeState?.status === 'probing' || activeState?.status === 'downloading';
@@ -143,7 +147,7 @@ export const DownloadOptionsModal: React.FC<DownloadOptionsModalProps> = React.m
         <TouchableOpacity
           activeOpacity={0.68}
           onPress={() => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
             opts.onPress();
           }}
           style={[styles.menuRow, { flexDirection: rowDir }]}
@@ -316,31 +320,31 @@ export const DownloadOptionsModal: React.FC<DownloadOptionsModalProps> = React.m
                   <View>
                     {isInFlight
                       ? renderOptionRow({
-                          key: 'pause-dl',
-                          icon: 'pause-circle-outline',
-                          title: isAr ? 'إيقاف التحميل مؤقتاً' : 'Pause Download',
-                          subtitle: isAr
-                            ? `تم تحميل ${pct}% — يمكنك الاستئناف لاحقاً`
-                            : `${pct}% completed — resume anytime`,
-                          tint: blueSky,
-                          onPress: () => {
-                            downloadService.pauseDownload(track.videoId);
-                            onClose();
-                          },
-                        })
+                        key: 'pause-dl',
+                        icon: 'pause-circle-outline',
+                        title: isAr ? 'إيقاف التحميل مؤقتاً' : 'Pause Download',
+                        subtitle: isAr
+                          ? `تم تحميل ${pct}% — يمكنك الاستئناف لاحقاً`
+                          : `${pct}% completed — resume anytime`,
+                        tint: blueSky,
+                        onPress: () => {
+                          downloadService.pauseDownload(track.videoId);
+                          onClose();
+                        },
+                      })
                       : renderOptionRow({
-                          key: 'resume-dl',
-                          icon: 'play-circle-outline',
-                          title: isAr ? 'استئناف التحميل' : 'Resume Download',
-                          subtitle: isAr
-                            ? `متوقف عند ${pct}% — اضغط للإكمال`
-                            : `Paused at ${pct}% — tap to continue`,
-                          tint: blueSky,
-                          onPress: () => {
-                            downloadService.resumeDownload(track.videoId).catch(() => {});
-                            onClose();
-                          },
-                        })}
+                        key: 'resume-dl',
+                        icon: 'play-circle-outline',
+                        title: isAr ? 'استئناف التحميل' : 'Resume Download',
+                        subtitle: isAr
+                          ? `متوقف عند ${pct}% — اضغط للإكمال`
+                          : `Paused at ${pct}% — tap to continue`,
+                        tint: blueSky,
+                        onPress: () => {
+                          downloadService.resumeDownload(track.videoId).catch(() => { });
+                          onClose();
+                        },
+                      })}
                     {renderOptionRow({
                       key: 'cancel-dl',
                       icon: 'close-circle-outline',
@@ -397,9 +401,9 @@ export const DownloadOptionsModal: React.FC<DownloadOptionsModalProps> = React.m
                     })}
                   </View>
                 ) : !isFull ? (
-                  /* Partially Downloaded -> Complete Full or Remove */
+                  /* Partially Downloaded -> Complete Full (YouTube), Save to Photos / Share, or Remove */
                   <View>
-                    {renderOptionRow({
+                    {!isExternalSource && renderOptionRow({
                       key: 'upgrade-full',
                       icon: hasVideo ? 'musical-notes-outline' : 'videocam-outline',
                       title: hasVideo
@@ -409,17 +413,60 @@ export const DownloadOptionsModal: React.FC<DownloadOptionsModalProps> = React.m
                         : isAr
                           ? 'إضافة الفيديو'
                           : 'Add Video',
-                      subtitle: hasVideo
-                        ? isAr
-                          ? 'ترقية إلى نسخة موسيقى + فيديو'
-                          : 'Upgrade to Music + Video offline'
-                        : isAr
-                          ? 'ترقية إلى نسخة موسيقى + فيديو'
-                          : 'Upgrade to Music + Video offline',
+                      subtitle: isAr
+                        ? 'ترقية إلى نسخة موسيقى + فيديو'
+                        : 'Upgrade to Music + Video offline',
                       tint: blueSky,
                       onPress: () => {
                         onClose();
                         onSelectDownload('full');
+                      },
+                    })}
+                    {hasVideo && downloadedTrack && renderOptionRow({
+                      key: 'export-photos',
+                      icon: 'images-outline',
+                      title: isAr ? 'حفظ الفيديو في معرض الصور' : 'Save Video to iPhone Photos',
+                      subtitle: isAr ? 'نسخ الملف إلى ألبوم الكاميرا' : 'Export directly to Camera Roll',
+                      tint: blueSky,
+                      onPress: () => {
+                        const target = downloadedTrack;
+                        onClose();
+                        downloadService
+                          .exportDownloadedVideoToPhotos(target)
+                          .then(() => {
+                            ToastManager.show({
+                              title: isAr ? 'تم الحفظ في معرض الصور' : 'Saved to iPhone Photos',
+                              subtitle: target.title,
+                              icon: 'images-outline',
+                              duration: 2400,
+                            });
+                          })
+                          .catch((err) => {
+                            ToastManager.show({
+                              title: isAr ? 'تعذر الحفظ في الصور' : 'Could Not Save to Photos',
+                              subtitle: String(err?.message || ''),
+                              icon: 'alert-circle-outline',
+                              duration: 2800,
+                            });
+                          });
+                      },
+                    })}
+                    {downloadedTrack && renderOptionRow({
+                      key: 'share-external',
+                      icon: 'folder-outline',
+                      title: isAr ? 'حفظ في الملفات / مشاركة' : 'Save to Files / Share',
+                      subtitle: isAr ? 'حفظ في تطبيق الملفات أو iCloud أو المشاركة' : 'Export to iPhone Files, iCloud, or Share',
+                      onPress: () => {
+                        const uri = downloadedTrack.videoLocalUri || downloadedTrack.audioLocalUri;
+                        const mime = downloadedTrack.videoLocalUri
+                          ? 'video/mp4'
+                          : downloadedTrack.audioLocalUri?.endsWith('.mp3')
+                            ? 'audio/mpeg'
+                            : 'audio/mp4';
+                        onClose();
+                        if (uri) {
+                          shareLocalMediaFile(uri, mime).catch(() => {});
+                        }
                       },
                     })}
                     {renderOptionRow({
@@ -436,8 +483,51 @@ export const DownloadOptionsModal: React.FC<DownloadOptionsModalProps> = React.m
                     })}
                   </View>
                 ) : (
-                  /* Fully Downloaded -> Clean Choose Which Part to Keep or Remove All */
+                  /* Fully Downloaded -> Export to Photos/Files or Clean Choose Which Part to Keep */
                   <View>
+                    {downloadedTrack?.videoLocalUri && renderOptionRow({
+                      key: 'full-export-photos',
+                      icon: 'images-outline',
+                      title: isAr ? 'حفظ الفيديو في معرض الصور' : 'Save Video to iPhone Photos',
+                      subtitle: isAr ? 'نسخ الملف إلى ألبوم الكاميرا' : 'Export directly to Camera Roll',
+                      tint: blueSky,
+                      onPress: () => {
+                        const target = downloadedTrack;
+                        onClose();
+                        downloadService
+                          .exportDownloadedVideoToPhotos(target)
+                          .then(() => {
+                            ToastManager.show({
+                              title: isAr ? 'تم الحفظ في معرض الصور' : 'Saved to iPhone Photos',
+                              subtitle: target.title,
+                              icon: 'images-outline',
+                              duration: 2400,
+                            });
+                          })
+                          .catch((err) => {
+                            ToastManager.show({
+                              title: isAr ? 'تعذر الحفظ في الصور' : 'Could Not Save to Photos',
+                              subtitle: String(err?.message || ''),
+                              icon: 'alert-circle-outline',
+                              duration: 2800,
+                            });
+                          });
+                      },
+                    })}
+                    {downloadedTrack && renderOptionRow({
+                      key: 'full-save-files',
+                      icon: 'folder-outline',
+                      title: isAr ? 'حفظ في الملفات / مشاركة' : 'Save to Files / Share',
+                      subtitle: isAr ? 'حفظ في تطبيق الملفات أو iCloud أو المشاركة' : 'Export to iPhone Files, iCloud, or Share',
+                      onPress: () => {
+                        const uri = downloadedTrack.videoLocalUri || downloadedTrack.audioLocalUri;
+                        const mime = downloadedTrack.videoLocalUri ? 'video/mp4' : 'audio/mp4';
+                        onClose();
+                        if (uri) {
+                          shareLocalMediaFile(uri, mime).catch(() => {});
+                        }
+                      },
+                    })}
                     {renderOptionRow({
                       key: 'remove-video-only',
                       icon: 'musical-notes-outline',

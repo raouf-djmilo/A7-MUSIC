@@ -24,6 +24,10 @@
       "bundleIdentifier": "com.a77jmilo.myapp",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
+        "NSPhotoLibraryAddUsageDescription": "Allow A7 MUSIC to save downloaded videos directly to your iPhone Photos.",
+        "NSPhotoLibraryUsageDescription": "Allow A7 MUSIC to access your photo library for artwork and saved media.",
+        "UIFileSharingEnabled": true,
+        "LSSupportsOpeningDocumentsInPlace": true,
         "UIBackgroundModes": [
           "audio"
         ],
@@ -61,11 +65,18 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Allow Nouble to access your photos to share them in chat.",
-          "cameraPermission": "Allow Nouble to access your camera to take photos for chat."
+          "photosPermission": "Allow A7 MUSIC to access your photos for playlist covers and profile artwork.",
+          "cameraPermission": "Allow A7 MUSIC to use your camera for profile artwork."
         }
       ],
-      "expo-media-library",
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Allow A7 MUSIC to access your photo library.",
+          "savePhotosPermission": "Allow A7 MUSIC to save downloaded videos directly to your iPhone Photos.",
+          "isAccessMediaLocationEnabled": false
+        }
+      ],
       [
         "expo-build-properties",
         {

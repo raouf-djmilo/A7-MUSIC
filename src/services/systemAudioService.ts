@@ -16,6 +16,9 @@ interface A7SystemAudioNativeModule {
   setSystemVolume: (level: number) => Promise<void>;
   getCurrentAudioRoute: () => Promise<AudioRouteInfo>;
   presentRoutePicker: () => Promise<void>;
+  activateBackgroundAudioSession?: (mixWithOthers: boolean) => Promise<void>;
+  startNativeSilentAnchor?: () => Promise<void>;
+  stopNativeSilentAnchor?: () => Promise<void>;
   addListener?: (eventName: string, listener: (payload: any) => void) => { remove: () => void };
 }
 
@@ -96,6 +99,41 @@ export async function presentNativeRoutePickerAsync(): Promise<boolean> {
   if (!mod) return false;
   try {
     await mod.presentRoutePicker();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function activateNativeBackgroundAudioSessionAsync(
+  mixWithOthers: boolean
+): Promise<boolean> {
+  const mod = getNativeSystemAudioModule();
+  if (!mod?.activateBackgroundAudioSession) return false;
+  try {
+    await mod.activateBackgroundAudioSession(mixWithOthers);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function startNativeSilentAnchorAsync(): Promise<boolean> {
+  const mod = getNativeSystemAudioModule();
+  if (!mod?.startNativeSilentAnchor) return false;
+  try {
+    await mod.startNativeSilentAnchor();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function stopNativeSilentAnchorAsync(): Promise<boolean> {
+  const mod = getNativeSystemAudioModule();
+  if (!mod?.stopNativeSilentAnchor) return false;
+  try {
+    await mod.stopNativeSilentAnchor();
     return true;
   } catch {
     return false;

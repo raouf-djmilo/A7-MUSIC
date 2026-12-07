@@ -1,4 +1,4 @@
-import { NativeModules, Platform } from 'react-native';
+import { AppState, NativeModules, Platform } from 'react-native';
 import TrackPlayer, {
   AppKilledPlaybackBehavior,
   Capability,
@@ -94,6 +94,7 @@ export const PlaybackService = async () => {
     });
 
     TrackPlayer.addEventListener(Event.PlaybackProgressUpdated, (event: any) => {
+      if (Platform.OS === 'ios' && AppState.currentState !== 'active') return;
       const store = useAudioStore.getState();
       if (store.activeEngine !== 'native' || isTrackPlayerTransitioning()) return;
       if (typeof event?.position !== 'number' || !isFinite(event.position) || event.position < 0) return;

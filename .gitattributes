@@ -1,0 +1,4 @@
+# Keep shell, Python, and GitHub Actions workflow scripts strictly LF for macOS CI runners
+*.sh text eol=lf
+*.py text eol=lf
+.github/workflows/*.yml text eol=lf

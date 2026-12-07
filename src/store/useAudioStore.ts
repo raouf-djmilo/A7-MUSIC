@@ -1,8 +1,9 @@
 import { create } from 'zustand';
-import { NativeModules } from 'react-native';
+import { AppState, NativeModules, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
 import TrackPlayer, { RepeatMode as TrackPlayerRepeatMode, TrackType } from 'react-native-track-player';
+import { isNativeMediaEngineAvailable } from '../../modules/a7-media-engine/src';
 import {
   getFirebaseLikedSongs,
   addFirebaseLikedSong,
@@ -51,7 +52,8 @@ import {
   pauseSilentBackgroundKeepAlive,
   stopSilentBackgroundKeepAlive,
 } from '../services/audioSessionService';
-import { getUniversalStudioArtwork, fetchStudioAlbumArtAsync, resolveLockScreenSquareArtworkAsync } from '../utils/artworkHelper';
+import { getUniversalStudioArtwork, fetchStudioAlbumArtAsync, resolveLockScreenSquareArtworkAsync, prewarmSmartCoverNativeAsync } from '../utils/artworkHelper';
+import { prewarmCoverPalette } from '../services/coverColorExtractor';
 import { ToastManager } from '../components/InAppToast';
 import { musicDnaService } from '../services/musicDnaService';
 import type { HomeMixCollection, MixCoverSpec } from '../services/recommendation/types';
@@ -88,6 +90,8 @@ export interface Track {
   album?: string;
   albumId?: string;
   year?: string;
+  waveformPeaks?: number[];
+  replayGainDb?: number;
 }
 
 export type RepeatMode = 'off' | 'all' | 'one';
@@ -168,6 +172,16 @@ export interface AudioState {
   savedCollections: SavedCollection[];
   savedCollectionIds: string[];
   toggleSaveCollection: (collection: Omit<SavedCollection, 'savedAt'>) => Promise<boolean>;
+  upsertSavedCollection: (collection: Omit<SavedCollection, 'savedAt'>) => Promise<SavedCollection>;
+  upsertTrackInSavedCollection: (
+    collectionMeta: Omit<SavedCollection, 'savedAt' | 'tracks'>,
+    track: Track
+  ) => Promise<SavedCollection>;
+  patchSavedCollectionTrack: (
+    collectionId: string,
+    trackVideoId: string,
+    patch: Partial<Track>
+  ) => Promise<void>;
   loadSavedCollections: () => Promise<void>;
 
   // Mini-player suppression flag (e.g. for full-screen workout recording screens)
@@ -222,6 +236,7 @@ export interface AudioState {
   handlePlaybackFallback: (fallbackVideoId?: string, startPositionSec?: number) => Promise<void>;
   recoverFromNativeError: () => Promise<void>;
   upgradeTrackToNativeStream: (streamUrl: string, startPositionSec: number, expectedVideoId?: string) => Promise<boolean>;
+  ensureBackgroundNativeHandoff: () => void;
   playerMediaMode: 'cover' | 'video';
   setPlayerMediaMode: (mode: 'cover' | 'video') => void;
   videoAspectMode: 'fit' | 'fill';
@@ -280,18 +295,24 @@ async function startNativeEnginePlayback(
   artworkUrl: string | undefined,
   durationSec: number
 ): Promise<boolean> {
-  stopSilentBackgroundKeepAlive();
+  const rgDb = typeof track.replayGainDb === 'number' && Number.isFinite(track.replayGainDb)
+    ? track.replayGainDb
+    : 0;
+  // Smooth ReplayGain normalization factor (prevents sudden loudness jumps across tracks)
+  const rgLinear = rgDb < -0.5 ? Math.max(0.4, Math.min(1.0, Math.pow(10, rgDb / 20))) : 1.0;
+
   if (NativeModules.TrackPlayerModule) {
     try {
-      beginTrackPlayerTransition(1800);
+      beginTrackPlayerTransition(1600);
       await configureAudioSession(useAudioStore.getState().backgroundAudioEnabled, true, 'native');
 
       const isHlsStream = streamUrl.includes('.m3u8') || streamUrl.includes('/playlist');
+      const isLocalProxy = streamUrl.startsWith('http://127.0.0.1:');
       const tpTrack = {
         id: track.videoId || `track_${Date.now()}`,
         url: streamUrl,
         ...(isHlsStream ? { type: TrackType.HLS } : {}),
-        ...(streamUrl.startsWith('http')
+        ...(streamUrl.startsWith('http') && !isLocalProxy
           ? {
               headers: {
                 'User-Agent':
@@ -305,21 +326,22 @@ async function startNativeEnginePlayback(
         duration: durationSec > 0 ? durationSec : 180,
       };
 
-      const existingQueue = await TrackPlayer.getQueue().catch(() => []);
-      if (Array.isArray(existingQueue) && existingQueue.length > 0) {
-        await TrackPlayer.load(tpTrack);
-      } else {
-        await TrackPlayer.add(tpTrack);
-      }
+      await TrackPlayer.load(tpTrack);
 
-      await TrackPlayer.setRepeatMode(TrackPlayerRepeatMode.Off);
-      await TrackPlayer.setVolume(
-        isNativeSystemAudioAvailable() ? 1.0 : useAudioStore.getState().appVolume
-      );
+      const targetVolume = isNativeSystemAudioAvailable()
+        ? rgLinear
+        : Math.max(0.05, Math.min(1.0, useAudioStore.getState().appVolume * rgLinear));
+
+      const prepCalls: Promise<any>[] = [
+        TrackPlayer.setRepeatMode(TrackPlayerRepeatMode.Off),
+        TrackPlayer.setVolume(targetVolume),
+      ];
       if (startPosSec > 0.5) {
-        await TrackPlayer.seekTo(startPosSec);
+        prepCalls.push(TrackPlayer.seekTo(startPosSec));
       }
+      await Promise.all(prepCalls);
       await TrackPlayer.play();
+      stopSilentBackgroundKeepAlive();
       return true;
     } catch (tpErr) {
       console.warn('[AudioStore] TrackPlayer start failed, falling back to nativeAudioService:', tpErr);
@@ -332,14 +354,132 @@ async function startNativeEnginePlayback(
     artist: cleanArtistForLockScreen(track.artist),
     artwork: artworkUrl,
   });
+  stopSilentBackgroundKeepAlive();
   return true;
 }
 
+const inFlightProxyUpgrades = new Set<string>();
+
 /**
- * No-op prefetcher placeholder (online tracks stream natively inside WKWebView with YouTube BotGuard/PO-Token protection).
+ * Asynchronously upgrades an online audio-mode track from WKWebView to Rust Localhost Proxy + Native AVPlayer
+ * so iOS background audio remains 100% glitch-free outside A7 Music.
  */
-function prefetchUpcomingQueueTrack(_queue: Track[], _currentIndex: number, _quality: string) {
-  // Intentional no-op: avoids unauthenticated googlevideo HTTP 403 requests
+function scheduleRustProxyNativeUpgrade(
+  track: Track,
+  requestId: number,
+  delayMs: number = 50,
+  allowVideoModeBgHandoff: boolean = false
+) {
+  if (Platform.OS !== 'ios' || !NativeModules.TrackPlayerModule || !isNativeMediaEngineAvailable()) {
+    return;
+  }
+  const upgradeKey = `${track.videoId}_${requestId}`;
+  if (inFlightProxyUpgrades.has(upgradeKey)) return;
+  inFlightProxyUpgrades.add(upgradeKey);
+
+  setTimeout(async () => {
+    try {
+      const s0 = useAudioStore.getState();
+      const modeAllowed = s0.playerMediaMode === 'cover' || (allowVideoModeBgHandoff && AppState.currentState !== 'active');
+      if (
+        s0.playRequestId !== requestId ||
+        s0.currentTrack?.videoId !== track.videoId ||
+        s0.activeEngine !== 'youtube' ||
+        !modeAllowed ||
+        !s0.isPlaying ||
+        s0.isUserPauseAction
+      ) {
+        return;
+      }
+
+      const probe = await downloadService.probeAudioStream(track, 'auto');
+      const s1 = useAudioStore.getState();
+      const modeAllowedAfterProbe =
+        s1.playerMediaMode === 'cover' || (allowVideoModeBgHandoff && AppState.currentState !== 'active');
+      if (
+        s1.playRequestId !== requestId ||
+        s1.currentTrack?.videoId !== track.videoId ||
+        s1.activeEngine !== 'youtube' ||
+        !modeAllowedAfterProbe ||
+        !s1.isPlaying ||
+        s1.isUserPauseAction
+      ) {
+        return;
+      }
+
+      const proxyUrl = await downloadService.registerOnlineAudioProxy(track, probe);
+      if (!proxyUrl) return;
+
+      const bridge = getActivePlayerBridge();
+      const snap = bridge?.getSnapshot ? await bridge.getSnapshot().catch(() => null) : null;
+      const latest = useAudioStore.getState();
+      const modeAllowedFinal =
+        latest.playerMediaMode === 'cover' || (allowVideoModeBgHandoff && AppState.currentState !== 'active');
+      if (
+        latest.playRequestId !== requestId ||
+        latest.currentTrack?.videoId !== track.videoId ||
+        latest.activeEngine !== 'youtube' ||
+        !modeAllowedFinal ||
+        !latest.isPlaying ||
+        latest.isUserPauseAction
+      ) {
+        return;
+      }
+
+      const posSec =
+        snap && typeof snap.currentTime === 'number' && snap.currentTime > 0
+          ? snap.currentTime
+          : Math.max(0, latest.positionMillis / 1000);
+
+      await latest.upgradeTrackToNativeStream(proxyUrl, posSec, track.videoId);
+    } catch {
+      // Non-fatal: WKWebView continues smoothly with native Swift background anchor
+    } finally {
+      inFlightProxyUpgrades.delete(upgradeKey);
+    }
+  }, delayMs);
+}
+
+/**
+ * Pre-warms cover art palette, Rust smart artwork verification, and next-track native audio proxy
+ * so track transitions & app exits stay instant with zero cut or blank squares.
+ */
+function prefetchUpcomingQueueTrack(queue: Track[], currentIndex: number, _quality: string) {
+  if (!Array.isArray(queue) || currentIndex < 0 || currentIndex + 1 >= queue.length) return;
+  const nextTrack = queue[currentIndex + 1];
+  if (!nextTrack) return;
+  const art =
+    getUniversalStudioArtwork(nextTrack.thumbnail, nextTrack.title, nextTrack.artist, nextTrack.videoId) ||
+    nextTrack.thumbnail;
+  if (art) {
+    prewarmCoverPalette(art, {
+      videoId: nextTrack.videoId,
+      title: nextTrack.title,
+      artist: nextTrack.artist,
+    });
+  }
+  prewarmSmartCoverNativeAsync({
+    videoId: nextTrack.videoId,
+    thumbnail: nextTrack.thumbnail,
+    title: nextTrack.title,
+    artist: nextTrack.artist,
+  }).catch(() => {});
+
+  if (
+    Platform.OS === 'ios' &&
+    NativeModules.TrackPlayerModule &&
+    isNativeMediaEngineAvailable() &&
+    nextTrack.videoId &&
+    !nextTrack.videoId.startsWith('http')
+  ) {
+    downloadService
+      .getLocalTrack(nextTrack.videoId)
+      .then((local) => {
+        if (local?.audioLocalUri || local?.videoLocalUri) return;
+        return downloadService.prewarmOnlineTrackForNativeProxy(nextTrack);
+      })
+      .catch(() => {});
+  }
 }
 
 export const getLastUserToggleTimestamp = () => lastUserToggleTimestamp;
@@ -582,6 +722,133 @@ export const useAudioStore = create<AudioState>((set, get) => ({
     }
 
     return isNowSaved;
+  },
+
+  upsertSavedCollection: async (collection) => {
+    const { savedCollections } = get();
+    const existingIdx = savedCollections.findIndex((c) => c.id === collection.id);
+    const incomingTracks = Array.isArray(collection.tracks) ? collection.tracks.slice(0, 150) : [];
+
+    let mergedTracks = incomingTracks;
+    if (existingIdx >= 0) {
+      const prevTracks = savedCollections[existingIdx].tracks || [];
+      const prevById = new Map(prevTracks.map((t) => [t.videoId, t]));
+      // Preserve any already-downloaded local audioUrl/thumbnail when updating
+      mergedTracks = incomingTracks.map((tr) => {
+        const old = prevById.get(tr.videoId);
+        if (!old) return tr;
+        return {
+          ...tr,
+          audioUrl: tr.audioUrl || old.audioUrl,
+          videoUrl: tr.videoUrl || old.videoUrl,
+          offlineMode: tr.offlineMode || old.offlineMode,
+          thumbnail: old.thumbnail?.startsWith('file://') ? old.thumbnail : tr.thumbnail || old.thumbnail,
+        };
+      });
+      // Keep any extra previously saved tracks that weren't in incomingTracks
+      const incomingIds = new Set(mergedTracks.map((t) => t.videoId));
+      for (const old of prevTracks) {
+        if (old?.videoId && !incomingIds.has(old.videoId)) {
+          mergedTracks.push(old);
+        }
+      }
+    }
+
+    const savedEntry: SavedCollection = {
+      ...collection,
+      tracks: mergedTracks.slice(0, 150),
+      savedAt: new Date().toISOString(),
+    };
+
+    const nextCollections =
+      existingIdx >= 0
+        ? [savedEntry, ...savedCollections.filter((_, i) => i !== existingIdx)]
+        : [savedEntry, ...savedCollections];
+
+    const nextIds = nextCollections.map((c) => c.id);
+    set({ savedCollections: nextCollections, savedCollectionIds: nextIds });
+
+    try {
+      await AsyncStorage.setItem('@a7_saved_collections_v1', JSON.stringify(nextCollections));
+    } catch (e) {
+      console.warn('[AudioStore] AsyncStorage upsert collection error:', e);
+    }
+
+    return savedEntry;
+  },
+
+  upsertTrackInSavedCollection: async (collectionMeta, track) => {
+    const { savedCollections } = get();
+    const existingIdx = savedCollections.findIndex((c) => c.id === collectionMeta.id);
+
+    let savedEntry: SavedCollection;
+    let nextCollections: SavedCollection[];
+
+    if (existingIdx >= 0) {
+      const prev = savedCollections[existingIdx];
+      const existingTrackIdx = prev.tracks.findIndex((t) => t.videoId === track.videoId);
+      const nextTracks =
+        existingTrackIdx >= 0
+          ? prev.tracks.map((t, i) => (i === existingTrackIdx ? { ...t, ...track } : t))
+          : [...prev.tracks, track].slice(0, 150);
+
+      savedEntry = {
+        ...prev,
+        title: prev.title || collectionMeta.title,
+        artist: prev.artist || collectionMeta.artist,
+        cover: prev.cover || collectionMeta.cover,
+        year: prev.year || collectionMeta.year,
+        tracks: nextTracks,
+        savedAt: new Date().toISOString(),
+      };
+      nextCollections = savedCollections.map((c, i) => (i === existingIdx ? savedEntry : c));
+    } else {
+      savedEntry = {
+        ...collectionMeta,
+        tracks: [track],
+        savedAt: new Date().toISOString(),
+      };
+      nextCollections = [savedEntry, ...savedCollections];
+    }
+
+    const nextIds = nextCollections.map((c) => c.id);
+    set({ savedCollections: nextCollections, savedCollectionIds: nextIds });
+
+    try {
+      await AsyncStorage.setItem('@a7_saved_collections_v1', JSON.stringify(nextCollections));
+    } catch (e) {
+      console.warn('[AudioStore] AsyncStorage upsert track in collection error:', e);
+    }
+
+    return savedEntry;
+  },
+
+  patchSavedCollectionTrack: async (collectionId, trackVideoId, patch) => {
+    if (!collectionId || !trackVideoId) return;
+    const { savedCollections } = get();
+    const idx = savedCollections.findIndex((c) => c.id === collectionId);
+    if (idx < 0) return;
+
+    const target = savedCollections[idx];
+    let changed = false;
+    const nextTracks = target.tracks.map((tr) => {
+      if (tr.videoId !== trackVideoId) return tr;
+      changed = true;
+      return { ...tr, ...patch };
+    });
+
+    if (!changed) return;
+
+    const nextCollections = savedCollections.map((c, i) =>
+      i === idx ? { ...c, tracks: nextTracks } : c
+    );
+    set({ savedCollections: nextCollections });
+
+    try {
+      await AsyncStorage.setItem('@a7_saved_collections_v1', JSON.stringify(nextCollections));
+    } catch (e) {
+      console.warn('[AudioStore] AsyncStorage patch collection track error:', e);
+    }
   },
 
   loadSavedCollections: async () => {
@@ -1013,14 +1280,16 @@ export const useAudioStore = create<AudioState>((set, get) => ({
       const isVideoMode = get().playerMediaMode === 'video';
       const hasTrackPlayer = Boolean(NativeModules.TrackPlayerModule);
 
-      // ── Step A: Check Local Offline Storage (Downloads) FIRST (0ms local hit & offline guard) ──
-      let localTrackRecord: Awaited<ReturnType<typeof downloadService.getLocalTrack>> = null;
+      // ── Step A: Check Local Offline Storage (0ms In-Memory Hit -> Rust SQLite Fallback) ──
+      let localTrackRecord = downloadService.getLocalTrackFastSync(track.videoId);
       let hasOfflineCandidate = Boolean(
         (streamUrl && streamUrl.startsWith('file://')) ||
         (track.videoUrl && track.videoUrl.startsWith('file://'))
       );
       try {
-        localTrackRecord = await downloadService.getLocalTrack(track.videoId);
+        if (!localTrackRecord && track.videoId) {
+          localTrackRecord = await downloadService.getLocalTrack(track.videoId);
+        }
         if (get().playRequestId !== newRequestId) return;
         if (localTrackRecord) {
           const resolvedMode = resolveDownloadedMediaMode(localTrackRecord);
@@ -1106,6 +1375,28 @@ export const useAudioStore = create<AudioState>((set, get) => ({
 
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
+      // ── Fast Direct-to-Native Resolution (Zero WKWebView, Zero Exit/Re-Entry Cut) ──
+      // If cover/audio mode on iOS native build: check cached stream probe (0ms) or give a short 650ms
+      // budget to register the Rust localhost proxy before falling back to WKWebView.
+      const canUseDirectRustProxy =
+        !streamUrl &&
+        hasValidYtId &&
+        !isVideoMode &&
+        Platform.OS === 'ios' &&
+        hasTrackPlayer &&
+        isNativeMediaEngineAvailable();
+
+      if (canUseDirectRustProxy) {
+        const cachedProbe = downloadService.getCachedAudioProbe(track.videoId);
+        if (cachedProbe) {
+          const proxyUrl = await downloadService.registerOnlineAudioProxy(track, cachedProbe).catch(() => null);
+          if (get().playRequestId !== newRequestId) return;
+          if (proxyUrl) {
+            streamUrl = proxyUrl;
+          }
+        }
+      }
+
       // Optimistically render MiniPlayer & FullPlayer
       const optimisticTrack: Track = {
         ...track,
@@ -1115,7 +1406,34 @@ export const useAudioStore = create<AudioState>((set, get) => ({
         duration: totalDurationSec * 1000,
       };
 
-      // If valid YouTube track without explicit URL, prepare session first and load cleanly in WKWebView
+      if (canUseDirectRustProxy && !streamUrl) {
+        set({
+          playRequestId: newRequestId,
+          currentTrack: optimisticTrack,
+          isPlaying: true,
+          isUserPauseAction: false,
+          isLoading: true,
+          loadingTrackId: track.videoId,
+          isOfflinePlayback: false,
+          isSwitchingToFallback: false,
+          durationMillis: totalDurationSec * 1000,
+          positionMillis: initialPosition * 1000,
+        });
+
+        const proxyUrl = await Promise.race<string | null>([
+          downloadService
+            .probeAudioStream(optimisticTrack, 'auto')
+            .then((probe) => downloadService.registerOnlineAudioProxy(optimisticTrack, probe))
+            .catch(() => null),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 650)),
+        ]);
+        if (get().playRequestId !== newRequestId) return;
+        if (proxyUrl) {
+          streamUrl = proxyUrl;
+        }
+      }
+
+      // If valid YouTube track still needs WKWebView (video mode or slow probe >650ms), start WebKit now
       if (!streamUrl && hasValidYtId) {
         await prepareNativeEngineForYouTube();
         if (get().playRequestId !== newRequestId) return;
@@ -1159,7 +1477,7 @@ export const useAudioStore = create<AudioState>((set, get) => ({
               },
         });
       } else {
-        // Offline / direct audio URL dispatch
+        // Offline / Direct Native / Rust Localhost Proxy dispatch
         pauseSilentBackgroundKeepAlive();
         set({
           playRequestId: newRequestId,
@@ -1197,12 +1515,11 @@ export const useAudioStore = create<AudioState>((set, get) => ({
         audioUrl: localTrackRecord?.audioLocalUri || streamUrl,
         videoUrl: localTrackRecord?.videoLocalUri || track.videoUrl,
         offlineMode: localTrackRecord ? resolveDownloadedMediaMode(localTrackRecord) : track.offlineMode,
+        waveformPeaks: localTrackRecord?.waveformPeaks ?? track.waveformPeaks,
+        replayGainDb: localTrackRecord?.replayGainDb ?? track.replayGainDb,
       };
 
       const rawLockArtwork = getUniversalStudioArtwork(finalTrack.thumbnail, finalTrack.title, finalTrack.artist, finalTrack.videoId) || undefined;
-      const lockArtwork = rawLockArtwork
-        ? await resolveLockScreenSquareArtworkAsync(rawLockArtwork, finalTrack.title, finalTrack.artist, finalTrack.videoId).catch(() => rawLockArtwork)
-        : undefined;
 
       // ── Step C: Play Offline File or Explicit Non-YouTube HTTP URL directly on Native Engine ──
       const hasLocalMediaUri = Boolean(streamUrl?.startsWith('file://') || finalTrack.videoUrl?.startsWith('file://'));
@@ -1223,7 +1540,7 @@ export const useAudioStore = create<AudioState>((set, get) => ({
           audioEngineAction: { type: 'stop', id: Date.now() },
         });
 
-        await startNativeEnginePlayback(finalTrack, streamUrl!, initialPosition, lockArtwork, totalDurationSec);
+        await startNativeEnginePlayback(finalTrack, streamUrl!, initialPosition, rawLockArtwork, totalDurationSec);
         if (get().playRequestId !== newRequestId) return;
         set({ isLoading: false, loadingTrackId: null });
       } else if (hasValidYtId) {
@@ -1274,6 +1591,13 @@ export const useAudioStore = create<AudioState>((set, get) => ({
                   id: Date.now(),
                 },
           });
+        }
+        // In Cover/Audio mode on iOS native builds, if probe wasn't ready in 650ms, complete upgrade seamlessly.
+        // In Video mode, pre-warm the audio probe in background so swiping Home hands off instantly with 0ms delay.
+        if (get().playerMediaMode === 'cover') {
+          scheduleRustProxyNativeUpgrade(finalTrack, newRequestId);
+        } else if (Platform.OS === 'ios' && hasTrackPlayer && isNativeMediaEngineAvailable()) {
+          downloadService.prewarmOnlineTrackForNativeProxy(finalTrack).catch(() => {});
         }
       }
 
@@ -1774,8 +2098,10 @@ export const useAudioStore = create<AudioState>((set, get) => ({
       }
     }
 
-    // Synchronize Lock Screen & Control Center position
-    updateNowPlayingLockScreen(state.currentTrack, pos, dur);
+    // Synchronize Lock Screen & Control Center position (skipped in iOS background where OS ticks natively)
+    if (Platform.OS !== 'ios' || AppState.currentState === 'active') {
+      updateNowPlayingLockScreen(state.currentTrack, pos, dur);
+    }
 
     set((s) => ({
       positionMillis: pos,
@@ -1849,6 +2175,18 @@ export const useAudioStore = create<AudioState>((set, get) => ({
       return true;
     } catch {
       return false;
+    }
+  },
+
+  ensureBackgroundNativeHandoff: () => {
+    const s = get();
+    if (
+      s.activeEngine === 'youtube' &&
+      s.isPlaying &&
+      !s.isUserPauseAction &&
+      s.currentTrack?.videoId
+    ) {
+      scheduleRustProxyNativeUpgrade(s.currentTrack, s.playRequestId, 0, true);
     }
   },
 
@@ -1992,10 +2330,14 @@ export const useAudioStore = create<AudioState>((set, get) => ({
   }
 }));
 
+let lastHeartbeatKey = '';
 useAudioStore.subscribe((state) => {
-  // ⚡ 1-Second Heartbeat Engine for continuous live music listening tracking
-  if (state.isPlaying && state.activeUserId) {
-    startListeningHeartbeat(state.activeUserId);
+  // ⚡ 1-Second Heartbeat Engine — only toggles when playback or active user changes (0ms overhead on progress ticks)
+  const nextKey = state.isPlaying && state.activeUserId ? state.activeUserId : '';
+  if (nextKey === lastHeartbeatKey) return;
+  lastHeartbeatKey = nextKey;
+  if (nextKey) {
+    startListeningHeartbeat(nextKey);
   } else {
     stopListeningHeartbeat();
   }

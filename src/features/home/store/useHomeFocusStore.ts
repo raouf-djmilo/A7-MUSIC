@@ -32,14 +32,14 @@ export const useHomeFocusStore = create<HomeFocusState>((set) => ({
       return;
     }
 
-    // Subtle settle guard prevents background gradient fades from thrashing during rapid flicks
+    // Snappy settle guard prevents background gradient fades from thrashing during rapid flicks
     ambientDebounceTimer = setTimeout(() => {
       startTransition(() => {
         set((prev) =>
           prev.ambientTrack?.videoId === track.videoId ? prev : { ambientTrack: track }
         );
       });
-    }, 150);
+    }, 65);
   },
 
   resetFocus: (initialTrack = null) => {

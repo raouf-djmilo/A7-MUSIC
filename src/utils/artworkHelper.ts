@@ -7,10 +7,12 @@
  */
 
 import { Image } from 'react-native';
-import { ImageSource } from 'expo-image';
+import { Image as ExpoImage, ImageSource } from 'expo-image';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system/legacy';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
+import { getNativeMediaEngine } from '../../modules/a7-media-engine/src';
+import { seedExtractedCoverPalette } from '../services/coverColorExtractor';
 
 // ── Runtime Dynamic Cache for Artists Learned on the Fly ──
 const dynamicArtistAvatarCache = new Map<string, string>();
@@ -190,6 +192,20 @@ export async function fetchSmartArtworkRecoveryAsync(params: {
         AsyncStorage.setItem(`@a7_art_${cacheKey}`, finalUrl).catch(() => {});
         return finalUrl;
       };
+
+      // 0. Native Rust Smart Cover Resolver (parallel HTTP/2 verification + SQLite cache + iTunes fallback)
+      const rust = getNativeMediaEngine();
+      if (rust?.resolveSmartCover) {
+        const rustResolved = await rust
+          .resolveSmartCover(videoId || null, '', cleanT || title || '', cleanA || artist || '')
+          .catch(() => null);
+        if (rustResolved?.resolvedUrl) {
+          if (rustResolved.palette) {
+            seedExtractedCoverPalette(rustResolved.resolvedUrl, rustResolved.palette);
+          }
+          return saveRecovered(rustResolved.resolvedUrl);
+        }
+      }
 
       // 1. Exact song/track catalog lookup
       if (mediaType !== 'album' && (cleanA || cleanT)) {
@@ -404,6 +420,12 @@ export const getUniversalStudioArtworkSource = (
     sources.push({ uri: cleanUri });
   };
 
+  const cacheKey = resolvedVid || (cleanArtist && cleanTitle ? `${cleanArtist}::${cleanTitle}` : null);
+  const cachedVerified = cacheKey ? studioArtworkCache.get(cacheKey) : undefined;
+  if (cachedVerified) {
+    pushSource(cachedVerified);
+  }
+
   const sanitizedUrl = sanitizeArtworkUrl(url);
   const isOfficialYtmSquare =
     Boolean(sanitizedUrl && (sanitizedUrl.includes('googleusercontent.com') || sanitizedUrl.includes('ytimg.com/image/')));
@@ -413,34 +435,90 @@ export const getUniversalStudioArtworkSource = (
     pushSource(getUniversalStudioArtwork(sanitizedUrl, title, artist, videoId));
     pushSource(sanitizedUrl);
   } else if (sanitizedUrl && (sanitizedUrl.startsWith('http') || sanitizedUrl.startsWith('file://'))) {
+    // Prefer widescreen HD hq720 before 4:3 hqdefault so square carousel cards avoid baked black bars
     if (resolvedVid && resolvedVid.length >= 8 && sanitizedUrl.includes('ytimg.com/vi/')) {
-      if (preferMaxRes) {
-        pushSource(`https://i.ytimg.com/vi/${resolvedVid}/maxresdefault.jpg`);
+      const isLetterboxedDefault =
+        sanitizedUrl.includes('/hqdefault.jpg') || sanitizedUrl.includes('/default.jpg');
+      if (!isLetterboxedDefault && !sanitizedUrl.includes('/maxresdefault.jpg')) {
+        pushSource(sanitizedUrl);
       }
       pushSource(`https://i.ytimg.com/vi/${resolvedVid}/hq720.jpg`);
+      if (preferMaxRes && sanitizedUrl.includes('/maxresdefault.jpg')) {
+        pushSource(sanitizedUrl);
+      }
+      pushSource(`https://i.ytimg.com/vi/${resolvedVid}/sddefault.jpg`);
       pushSource(sanitizedUrl);
     } else {
       pushSource(sanitizedUrl);
     }
   }
 
-  // 2. Reliable YouTube Video Thumbnail Fallback (hq720 -> hqdefault avoids 404 storms on small thumbnails)
+  // 2. Reliable YouTube Video Thumbnail Cascade (sddefault -> hqdefault -> mqdefault always present on YT)
   if (resolvedVid && resolvedVid.length >= 8) {
-    if (preferMaxRes) {
-      pushSource(`https://i.ytimg.com/vi/${resolvedVid}/maxresdefault.jpg`);
-    }
     pushSource(`https://i.ytimg.com/vi/${resolvedVid}/hq720.jpg`);
+    pushSource(`https://i.ytimg.com/vi/${resolvedVid}/sddefault.jpg`);
     pushSource(`https://i.ytimg.com/vi/${resolvedVid}/hqdefault.jpg`);
+    pushSource(`https://i.ytimg.com/vi/${resolvedVid}/mqdefault.jpg`);
   }
 
-  // 3. Cached studio cover ONLY as last-resort fallback if no track cover loaded
-  const cacheKey = resolvedVid || (cleanArtist && cleanTitle ? `${cleanArtist}::${cleanTitle}` : null);
+  // 3. Cached studio cover as fallback if not already added first
   if (cacheKey && studioArtworkCache.has(cacheKey)) {
     pushSource(studioArtworkCache.get(cacheKey));
   }
 
   return sources;
 };
+
+const inFlightPrewarmCover = new Map<string, Promise<string | null>>();
+
+/**
+ * Quietly verifies and caches high-res cover + color palette via Rust native engine
+ * so upcoming carousel cards and player transitions never hit 404s or blank placeholders.
+ */
+export async function prewarmSmartCoverNativeAsync(params: {
+  videoId?: string | null;
+  thumbnail?: string | null;
+  title?: string | null;
+  artist?: string | null;
+}): Promise<string | null> {
+  const rust = getNativeMediaEngine();
+  if (!rust?.resolveSmartCover) return null;
+
+  const vid = params.videoId?.trim() || null;
+  const thumb = sanitizeArtworkUrl(params.thumbnail);
+  const title = (params.title || '').trim();
+  const artist = (params.artist || '').trim();
+  const key = vid || thumb || `${artist}::${title}`;
+  if (!key || key === '::') return null;
+  if (vid && studioArtworkCache.has(vid)) return studioArtworkCache.get(vid)!;
+
+  const existing = inFlightPrewarmCover.get(key);
+  if (existing) return existing;
+
+  const task = (async () => {
+    try {
+      const res = await rust.resolveSmartCover(vid, thumb, title, artist);
+      if (res?.resolvedUrl) {
+        studioArtworkCache.set(key, res.resolvedUrl);
+        if (vid) studioArtworkCache.set(vid, res.resolvedUrl);
+        if (res.palette) {
+          seedExtractedCoverPalette(res.resolvedUrl, res.palette);
+          if (thumb) seedExtractedCoverPalette(thumb, res.palette);
+        }
+        ExpoImage.prefetch(res.resolvedUrl).catch(() => {});
+        return res.resolvedUrl;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      inFlightPrewarmCover.delete(key);
+    }
+  })();
+
+  inFlightPrewarmCover.set(key, task);
+  return task;
+}
 
 /**
  * 👤 Official Artist Avatar Resolver (100% DYNAMIC)

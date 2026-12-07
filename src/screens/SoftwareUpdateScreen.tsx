@@ -62,7 +62,7 @@ export const SoftwareUpdateScreen: React.FC = () => {
   const [canUseTrollStore, setCanUseTrollStore] = useState(false);
 
   useEffect(() => {
-    clearUpdateNotificationBadge().catch(() => {});
+    clearUpdateNotificationBadge().catch(() => { });
     if (Platform.OS === 'ios') {
       Linking.canOpenURL('apple-magnifier://')
         .then(setCanUseTrollStore)
@@ -301,8 +301,8 @@ export const SoftwareUpdateScreen: React.FC = () => {
                         {isDownloadingOta
                           ? 'جاري التنزيل والتجهيز...'
                           : otaStatus === 'ready'
-                          ? 'إعادة التشغيل وتطبيق التحديث الآن'
-                          : `تثبيت التحديث الآن (${otaDetails?.bundleSizeFormatted || '~2.5 MB'})`}
+                            ? 'إعادة التشغيل وتطبيق التحديث الآن'
+                            : `تثبيت التحديث الآن (${otaDetails?.bundleSizeFormatted || '~2.5 MB'})`}
                       </Text>
                     </LinearGradient>
                   </TouchableOpacity>

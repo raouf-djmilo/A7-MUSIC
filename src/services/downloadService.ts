@@ -1,37 +1,132 @@
-import * as FileSystem from 'expo-file-system/legacy';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as FileSystem from 'expo-file-system/legacy';
 import { create } from 'zustand';
-import { Track } from '../store/useAudioStore';
+import {
+  getNativeMediaEngine,
+  isNativeMediaEngineAvailable,
+  subscribeRustDownloadProgress,
+  type RustDownloadRequest,
+  type RustStoredTrack,
+} from '../../modules/a7-media-engine/src';
+import { auth } from '../lib/firebase';
+import type { Track } from '../store/useAudioStore';
 import {
   getUniversalStudioArtwork,
   resolveLockScreenSquareArtworkAsync,
 } from '../utils/artworkHelper';
-import { auth } from '../lib/firebase';
+import { addFirebaseDownloadedCatalogItem } from './firebaseMusicDb';
 import {
-  addFirebaseDownloadedCatalogItem,
-} from './firebaseMusicDb';
+  buildJsFallbackArtworkPath,
+  buildJsFallbackMediaPath,
+  clearAllJsFallbackTracks,
+  deleteJsFallbackTrackMode,
+  deleteJsFallbackTracksBatch,
+  ensureJsFallbackDirs,
+  getJsFallbackTrack,
+  listJsFallbackTracks,
+  sanitizeDiskFileId,
+  upsertJsFallbackTrack,
+} from '../features/downloads/core/jsFallbackStorage';
+import {
+  cancelBackgroundFileDownload,
+  downloadFileWithBackgroundSession,
+  pauseBackgroundFileDownload,
+  resumeBackgroundFileDownload,
+  saveLocalVideoToPhotos,
+  shareLocalMediaFile,
+  type BackgroundDownloadError,
+} from '../features/downloads/core/mediaExportService';
+import {
+  computeMonotonicProgress,
+  universalDownloadQueue,
+} from '../features/downloads/core/downloadQueueManager';
+import {
+  PROGRESS_THROTTLE_MS,
+  useDownloadProgressStore,
+} from '../features/downloads/core/useDownloadProgressStore';
+import {
+  hydrateSourceMetadataStore,
+  inferSourcePlatform,
+  removeDownloadedSourceMetadata,
+  saveDownloadedSourceMetadata,
+} from '../features/downloads/core/sourceMetadataStore';
+import type {
+  MediaContentKind,
+  SaveDestination,
+  SupportedPlatformId,
+} from '../features/downloads/types/universalDownload.types';
+import {
+  extractMirrorMediaStream,
+  extractPipedDirectAudioStream,
+  extractRealYouTubeAudioStream,
+  isValidYouTubeId,
+  MOBILE_SAFARI_USER_AGENT,
+  streamProbeService,
+  type AudioQualityOption,
+  type ResolvedStreamCandidate,
+  type StreamProbeResult,
+} from './streamProbeService';
 
-// ── Directory & Storage Constants ──
-const DOWNLOAD_BASE_DIR = `${FileSystem.documentDirectory}a7flow_download_music/`;
-const TRACKS_DIR = `${DOWNLOAD_BASE_DIR}tracks/`;
-const MANIFEST_FILE_PATH = `${DOWNLOAD_BASE_DIR}a7flow_manifest.json`;
+export { extractPipedDirectAudioStream, extractRealYouTubeAudioStream };
+export type { AudioQualityOption, ResolvedStreamCandidate };
 
-// Minimum physical sizes to reject empty / 403 HTML responses while keeping valid short tracks
-const MIN_AUDIO_BYTES = 150 * 1024;
-const MIN_VIDEO_BYTES = 250 * 1024;
-const MAX_LOCAL_MANIFEST_ITEMS = 500;
-
-// Global device-level key (NOT user specific: local phone files work across accounts & offline)
+const LEGACY_MANIFEST_FILE_PATH = `${FileSystem.documentDirectory}a7flow_download_music/a7flow_manifest.json`;
+const RUST_MIGRATION_FLAG_KEY = '@a7_rust_media_migrated_v1';
 export const DEVICE_OFFLINE_MANIFEST_KEY = '@a7flow_device_offline_manifest';
 
-// Kept for type compatibility; downloads select highest reliable native stream automatically
-export type AudioQualityOption = 'auto' | 'high' | 'medium';
+const PAUSE_SENTINEL = '__DOWNLOAD_PAUSED__';
+const CANCEL_SENTINEL = '__DOWNLOAD_CANCELLED__';
+
 export type DownloadMediaMode = 'audio' | 'video' | 'full';
+
+export interface DownloadMetadataOverride {
+  storageId: string;
+  title: string;
+  artist: string;
+  album?: string;
+  thumbnail: string;
+  durationMs?: number;
+  platform: SupportedPlatformId;
+  sourceUrl: string;
+  contentKind: MediaContentKind;
+}
 
 export interface DownloadTrackOptions {
   quality?: AudioQualityOption;
   mode?: DownloadMediaMode;
   onProgressUpdate?: (progress: number) => void;
+  /** Optional Spotify/Apple Music identity override so downloads reuse the proven YouTube pipeline */
+  overrideMetadata?: DownloadMetadataOverride;
+}
+
+export interface ResolvedMediaDownloadRequest {
+  contentId: string;
+  platform: SupportedPlatformId;
+  sourceUrl: string;
+  contentKind: MediaContentKind;
+  title: string;
+  artist: string;
+  album?: string;
+  thumbnail: string;
+  durationMs: number;
+  mode: DownloadMediaMode;
+  saveDestination: SaveDestination;
+  bitrateLabel?: string;
+  videoQualityLabel?: string;
+  /** Matched 11-char YouTube Art Track videoId for unified VideoId Handoff (Spotify / Apple Music) */
+  matchedYoutubeId?: string;
+  audioCandidates?: ResolvedStreamCandidate[];
+  videoCandidates?: ResolvedStreamCandidate[];
+  onProgressUpdate?: (progress: number) => void;
+  /** Invoked automatically when a signed CDN URL expires (HTTP 403/410) to fetch fresh stream URLs */
+  onUrlExpired?: () => Promise<{
+    audioCandidates?: ResolvedStreamCandidate[];
+    videoCandidates?: ResolvedStreamCandidate[];
+  } | null>;
+  /** 3-Stage Self-Healing Audio Waterfall: Stage 1 (Next Client) -> Stage 2 (Proxy Node) -> Stage 3 (Fallback Source) */
+  onResolveAudioStage?: (stage: 1 | 2 | 3) => Promise<ResolvedStreamCandidate[]>;
+  /** Legacy alias invoked silently when YouTube googlevideo.com returns HTTP 403 */
+  onAudio403Fallback?: () => Promise<ResolvedStreamCandidate[]>;
 }
 
 export interface DownloadedTrack {
@@ -44,15 +139,24 @@ export interface DownloadedTrack {
   audioLocalUri: string;
   videoLocalUri?: string;
   mediaType?: DownloadMediaMode;
-  duration: number; // in milliseconds
+  sourcePlatform?: SupportedPlatformId;
+  sourceUrl?: string;
+  duration: number; // milliseconds
   quality: AudioQualityOption;
   bitrateLabel: string;
   videoQualityLabel?: string;
   audioFileSizeBytes?: number;
   videoFileSizeBytes?: number;
   fileSizeBytes: number;
-  fileSizeMB: string; // e.g. "5.2 MB"
+  fileSizeMB: string;
   downloadedAt: number;
+  // Rust media engine enrichment fields
+  codec?: string;
+  sampleRate?: number;
+  waveformPeaks?: number[];
+  integratedLufs?: number;
+  replayGainDb?: number;
+  peakLinear?: number;
 }
 
 export function resolveDownloadedMediaMode(track?: DownloadedTrack | null): DownloadMediaMode {
@@ -127,2503 +231,1594 @@ export const useDownloadStore = create<DownloadStoreState>((set, get) => ({
     return get().downloadedTracks.some((t) => t.videoId === videoId);
   },
 
-  hasAudioDownloaded: (videoId) => {
-    const found = get().getDownloadedTrack(videoId);
-    return Boolean(found?.audioLocalUri);
-  },
-
-  hasVideoDownloaded: (videoId) => {
-    const found = get().getDownloadedTrack(videoId);
-    return Boolean(found?.videoLocalUri);
-  },
-
+  hasAudioDownloaded: (videoId) => Boolean(get().getDownloadedTrack(videoId)?.audioLocalUri),
+  hasVideoDownloaded: (videoId) => Boolean(get().getDownloadedTrack(videoId)?.videoLocalUri),
   isFullyDownloaded: (videoId) => {
     const found = get().getDownloadedTrack(videoId);
     return Boolean(found?.audioLocalUri && found?.videoLocalUri);
   },
-
-  getTrackProgress: (videoId) => {
-    if (!videoId) return undefined;
-    return get().activeDownloads[videoId];
-  },
+  getTrackProgress: (videoId) => (videoId ? get().activeDownloads[videoId] : undefined),
 }));
 
-const PIPED_INSTANCES = [
-  'https://pipedapi.kavin.rocks',
-  'https://api.piped.private.coffee',
-  'https://piped-api.lunar.icu',
-  'https://pipedapi.adminforge.de',
-  'https://pipedapi.leptons.xyz',
-];
-
-const INVIDIOUS_INSTANCES = [
-  'https://inv.nadeko.net',
-  'https://invidious.nerdvpn.de',
-  'https://yewtu.be',
-];
-
-function isValidYouTubeId(id?: string | null): boolean {
-  return Boolean(id && /^[a-zA-Z0-9_-]{11}$/.test(id.trim()));
-}
-
-interface ResolvedStreamCandidate {
-  url: string;
-  kind?: 'direct' | 'hls_m4a' | 'hls_mp3';
-  ext?: 'm4a' | 'mp3' | 'mp4';
-  qualityLabel?: string;
-  headers?: Record<string, string>;
-}
-
-const IOS_CLIENT_VERSION = '20.03.2';
-const IOS_CLIENT_USER_AGENT =
-  'com.google.ios.youtube/20.03.2 (iPhone16,2; U; CPU iOS 18_2_0 like Mac OS X; en_US)';
-const ANDROID_VR_USER_AGENT =
-  'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip';
-const ANDROID_CLIENT_VERSION = '20.10.38';
-const ANDROID_CLIENT_USER_AGENT =
-  'com.google.android.youtube/20.10.38 (Linux; U; Android 14; en_US) gzip';
-const BROWSER_WATCH_USER_AGENT =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const MOBILE_SAFARI_USER_AGENT =
-  'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148';
-
-const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-
-function uint8ToBase64(bytes: Uint8Array): string {
-  const len = bytes.length;
-  const parts: string[] = [];
-  for (let i = 0; i < len; i += 3) {
-    const b0 = bytes[i];
-    const hasB1 = i + 1 < len;
-    const hasB2 = i + 2 < len;
-    const b1 = hasB1 ? bytes[i + 1] : 0;
-    const b2 = hasB2 ? bytes[i + 2] : 0;
-
-    const c0 = b0 >> 2;
-    const c1 = ((b0 & 0x03) << 4) | (b1 >> 4);
-    const c2 = ((b1 & 0x0f) << 2) | (b2 >> 6);
-    const c3 = b2 & 0x3f;
-
-    parts.push(
-      BASE64_CHARS[c0] +
-        BASE64_CHARS[c1] +
-        (hasB1 ? BASE64_CHARS[c2] : '=') +
-        (hasB2 ? BASE64_CHARS[c3] : '=')
-    );
-  }
-  return parts.join('');
-}
-
-let cachedScClientId: { clientId: string; fetchedAt: number } | null = null;
-
-async function fetchSoundCloudClientId(forceRefresh = false): Promise<string | null> {
-  if (
-    !forceRefresh &&
-    cachedScClientId &&
-    Date.now() - cachedScClientId.fetchedAt < 30 * 60 * 1000
-  ) {
-    return cachedScClientId.clientId;
-  }
-
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 5500);
-  try {
-    const homeRes = await fetch('https://soundcloud.com/', {
-      signal: controller.signal,
-      headers: { 'User-Agent': BROWSER_WATCH_USER_AGENT },
-    });
-    if (!homeRes.ok) return cachedScClientId?.clientId || null;
-    const html = await homeRes.text();
-    const scriptMatches = Array.from(
-      html.matchAll(/src="(https:\/\/a-v2\.sndcdn\.com\/assets\/[^"]+\.js)"/g)
-    ).map((m) => m[1]);
-
-    for (const scriptUrl of scriptMatches.slice(-4).reverse()) {
-      const sController = new AbortController();
-      const sTimeout = setTimeout(() => sController.abort(), 4500);
-      try {
-        const jsRes = await fetch(scriptUrl, {
-          signal: sController.signal,
-          headers: { 'User-Agent': BROWSER_WATCH_USER_AGENT },
-        });
-        if (!jsRes.ok) continue;
-        const js = await jsRes.text();
-        const match = js.match(/client_id\s*:\s*"([a-zA-Z0-9]{20,40})"/);
-        if (match?.[1]) {
-          cachedScClientId = { clientId: match[1], fetchedAt: Date.now() };
-          return match[1];
-        }
-      } finally {
-        clearTimeout(sTimeout);
-      }
-    }
-    return cachedScClientId?.clientId || null;
-  } catch {
-    return cachedScClientId?.clientId || null;
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-function cleanTrackSearchText(raw?: string | null): string {
-  if (!raw) return '';
-  return raw
-    .replace(/\(.*?official.*?\)|\[.*?official.*?\]|\(audio\)|\[audio\]|\(lyrics.*?\)|\[lyrics.*?\]|\(feat\..*?\)|\(ft\..*?\)/gi, ' ')
-    .replace(/official music video|official video|official audio|hq audio|hd/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function scoreSoundCloudMatch(
-  sc: any,
-  targetTitle: string,
-  targetArtist: string,
-  targetDurMs: number
-): number {
-  const dur = sc?.duration || 0;
-  if (dur < 45000 || sc?.policy === 'SNIP' || sc?.policy === 'BLOCK') return -9999;
-  const trs: any[] = sc?.media?.transcodings || [];
-  if (trs.length === 0) return -9999;
-
-  const hay = `${sc?.title || ''} ${sc?.user?.username || ''}`.toLowerCase();
-  const orig = `${targetTitle} ${targetArtist}`.toLowerCase();
-  let score = 0;
-
-  const badKeywords = [
-    'instrumental',
-    'karaoke',
-    'remix',
-    'slowed',
-    'reverb',
-    'nightcore',
-    '8d ',
-    'type beat',
-    'cover',
-    'acapella',
-    'speed up',
-    'sped up',
-  ];
-  for (const kw of badKeywords) {
-    if (hay.includes(kw) && !orig.includes(kw)) score -= 420;
-  }
-  if (hay.includes(' live') && !orig.includes('live')) score -= 90;
-
-  const tokenize = (str: string) =>
-    str
-      .toLowerCase()
-      .replace(/\(.*?\)|\[.*?\]/g, ' ')
-      .replace(/[^a-z0-9\u0600-\u06FF\s]/g, ' ')
-      .split(/\s+/)
-      .filter((w) => w.length >= 2);
-
-  const cleanTitle = cleanTrackSearchText(targetTitle).toLowerCase();
-  if (cleanTitle.length >= 3 && hay.includes(cleanTitle)) {
-    score += 140;
-  }
-
-  const titleWords = tokenize(targetTitle);
-  const artistWords = tokenize(targetArtist);
-  if (titleWords.length > 0) {
-    const titleHits = titleWords.filter((w) => hay.includes(w)).length;
-    score += Math.round((titleHits / titleWords.length) * 180);
-  }
-  if (artistWords.length > 0) {
-    const artistHits = artistWords.filter((w) => hay.includes(w)).length;
-    score += Math.round((artistHits / artistWords.length) * 120);
-  }
-
-  if (targetDurMs > 30000) {
-    const diffRatio = Math.abs(dur - targetDurMs) / targetDurMs;
-    if (diffRatio <= 0.08) score += 130;
-    else if (diffRatio <= 0.2) score += 75;
-    else if (diffRatio > 0.55) score -= 200;
-  }
-
-  if (trs.some((tr) => tr?.format?.protocol === 'progressive' && !tr?.snipped)) score += 65;
-  else if (trs.some((tr) => `${tr?.format?.mime_type || ''}`.includes('mp4') && !tr?.snipped)) score += 50;
-
-  return score;
-}
-
-/**
- * ⚡ Stage 1 (Primary Reliable Full-Song Engine): Smart Audio Stream Extractor
- * Fetches complete MP3 progressive or fMP4 (M4A) segmented audio streams with zero HTTP 403 throttling.
- */
-async function extractSoundCloudAudioCandidates(track: Track): Promise<ResolvedStreamCandidate[]> {
-  const clientId = await fetchSoundCloudClientId(false);
-  if (!clientId) return [];
-
-  const cleanTitle = cleanTrackSearchText(track.title);
-  const cleanArtist = cleanTrackSearchText(track.artist);
-  if (!cleanTitle) return [];
-
-  const queries = Array.from(
-    new Set(
-      [`${cleanArtist} ${cleanTitle}`.trim(), cleanTitle].filter((q) => q.length >= 2)
-    )
-  );
-
-  const collected: any[] = [];
-  const seenScIds = new Set<number | string>();
-
-  for (const q of queries) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
-    try {
-      const res = await fetch(
-        `https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(q)}&client_id=${encodeURIComponent(clientId)}&limit=15`,
-        { signal: controller.signal, headers: { 'User-Agent': BROWSER_WATCH_USER_AGENT } }
-      );
-      if (res.status === 401 || res.status === 403) {
-        const refreshed = await fetchSoundCloudClientId(true);
-        if (!refreshed) return [];
-      }
-      if (!res.ok) continue;
-      const data = await res.json();
-      for (const item of data?.collection || []) {
-        if (item?.id && !seenScIds.has(item.id)) {
-          seenScIds.add(item.id);
-          collected.push(item);
-        }
-      }
-      if (collected.length >= 10) break;
-    } catch {
-      // Try next query
-    } finally {
-      clearTimeout(timeout);
-    }
-  }
-
-  const ranked = collected
-    .map((sc) => ({ sc, score: scoreSoundCloudMatch(sc, cleanTitle, cleanArtist, track.duration || 0) }))
-    .filter((entry) => entry.score > 140)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 2);
-
-  const candidates: ResolvedStreamCandidate[] = [];
-  const activeClientId = cachedScClientId?.clientId || clientId;
-
-  for (const { sc } of ranked) {
-    const trs: any[] = sc.media?.transcodings || [];
-    const orderedTrs = [
-      ...trs.filter((tr) => tr?.format?.protocol === 'progressive' && !tr?.snipped),
-      ...trs.filter(
-        (tr) =>
-          tr?.format?.protocol === 'hls' &&
-          `${tr?.format?.mime_type || ''}`.includes('mp4') &&
-          !tr?.snipped
-      ),
-      ...trs.filter(
-        (tr) =>
-          tr?.format?.protocol === 'hls' &&
-          `${tr?.format?.mime_type || ''}`.includes('mpeg') &&
-          !tr?.snipped &&
-          !`${tr?.preset || ''}`.includes('abr')
-      ),
-    ];
-
-    for (const tr of orderedTrs) {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 4500);
-      try {
-        const authParam = sc.track_authorization
-          ? `&track_authorization=${encodeURIComponent(sc.track_authorization)}`
-          : '';
-        const res = await fetch(
-          `${tr.url}?client_id=${encodeURIComponent(activeClientId)}${authParam}`,
-          { signal: controller.signal, headers: { 'User-Agent': BROWSER_WATCH_USER_AGENT } }
-        );
-        if (!res.ok) continue;
-        const json = await res.json();
-        if (typeof json?.url !== 'string' || !json.url.startsWith('http')) continue;
-
-        if (tr.format?.protocol === 'progressive') {
-          candidates.push({
-            url: json.url,
-            kind: 'direct',
-            ext: 'mp3',
-            headers: { 'User-Agent': BROWSER_WATCH_USER_AGENT },
-          });
-        } else if (`${tr.format?.mime_type || ''}`.includes('mp4')) {
-          candidates.push({
-            url: json.url,
-            kind: 'hls_m4a',
-            ext: 'm4a',
-            headers: { 'User-Agent': BROWSER_WATCH_USER_AGENT },
-          });
-        } else {
-          candidates.push({
-            url: json.url,
-            kind: 'hls_mp3',
-            ext: 'mp3',
-            headers: { 'User-Agent': BROWSER_WATCH_USER_AGENT },
-          });
-        }
-      } catch {
-        // Try next transcoding
-      } finally {
-        clearTimeout(timeout);
-      }
-    }
-  }
-
-  return candidates;
-}
-
-const PAUSE_SENTINEL = '__DOWNLOAD_PAUSED__';
-const CANCEL_SENTINEL = '__DOWNLOAD_CANCELLED__';
-
-interface DownloadPauseSnapshot {
-  mediaKind: 'audio' | 'video';
-  savable: FileSystem.DownloadPauseState;
-  qualityLabel?: string;
-}
-
-interface DownloadJobController {
-  videoId: string;
-  track: Track;
-  quality: AudioQualityOption;
-  mode: DownloadMediaMode;
-  resumable: FileSystem.DownloadResumable | null;
-  pauseRequested: boolean;
-  cancelRequested: boolean;
-  pauseSnapshot: DownloadPauseSnapshot | null;
-  lastProgress: DownloadProgressState;
-}
-
-interface PausedDownloadRecord {
-  track: Track;
-  quality: AudioQualityOption;
-  mode: DownloadMediaMode;
-  snapshot: DownloadPauseSnapshot | null;
-  progressState: DownloadProgressState;
-}
-
-async function downloadHlsSegmentsToFile(
-  m3u8Url: string,
-  tempPartUri: string,
-  onProgress: (ratio: number, writtenBytes: number, totalBytes: number) => void,
-  job?: DownloadJobController
-): Promise<void> {
-  if (job?.cancelRequested) throw new Error(CANCEL_SENTINEL);
-  if (job?.pauseRequested) throw new Error(PAUSE_SENTINEL);
-  const m3u8Res = await fetch(m3u8Url, {
-    headers: { 'User-Agent': BROWSER_WATCH_USER_AGENT },
-  });
-  if (!m3u8Res.ok) throw new Error(`Playlist HTTP ${m3u8Res.status}`);
-  const playlistText = await m3u8Res.text();
-  const lines = playlistText
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-
-  const mapMatch = playlistText.match(/#EXT-X-MAP:URI="([^"]+)"/);
-  const initUrl = mapMatch?.[1] || null;
-  const segUrls = lines.filter((l) => l.startsWith('http'));
-  if (segUrls.length === 0) {
-    throw new Error('No audio segments in HLS stream');
-  }
-
-  const allUrls = initUrl ? [initUrl, ...segUrls] : segUrls;
-  const buffers: Array<Uint8Array | null> = new Array(allUrls.length).fill(null);
-  let completedCount = 0;
-  let downloadedBytes = 0;
-
-  const CONCURRENCY = 3;
-  let cursor = 0;
-
-  const worker = async () => {
-    while (true) {
-      if (job?.cancelRequested) throw new Error(CANCEL_SENTINEL);
-      if (job?.pauseRequested) throw new Error(PAUSE_SENTINEL);
-      const idx = cursor++;
-      if (idx >= allUrls.length) break;
-      const segUrl = allUrls[idx];
-      const segRes = await fetch(segUrl, {
-        headers: { 'User-Agent': BROWSER_WATCH_USER_AGENT },
-      });
-      if (job?.cancelRequested) throw new Error(CANCEL_SENTINEL);
-      if (job?.pauseRequested) throw new Error(PAUSE_SENTINEL);
-      if (!segRes.ok) {
-        throw new Error(`Segment ${idx + 1} HTTP ${segRes.status}`);
-      }
-      const arrBuf = await segRes.arrayBuffer();
-      const u8 = new Uint8Array(arrBuf);
-      buffers[idx] = u8;
-      completedCount += 1;
-      downloadedBytes += u8.byteLength;
-
-      const avgBytes = downloadedBytes / completedCount;
-      const estTotal = Math.round(avgBytes * allUrls.length);
-      const ratio = 0.35 + (completedCount / allUrls.length) * 0.61;
-      onProgress(Math.min(0.96, ratio), downloadedBytes, estTotal);
-    }
+function mapRustTrackToDownloadedTrack(t: RustStoredTrack): DownloadedTrack {
+  const bytes = t.fileSizeBytes || 0;
+  const base: DownloadedTrack = {
+    videoId: t.videoId,
+    title: t.title,
+    artist: t.artist,
+    album: t.album || undefined,
+    thumbnail: t.thumbnailUrl || '',
+    artworkLocalUri: t.artworkLocalPath || '',
+    audioLocalUri: t.audioLocalPath || '',
+    videoLocalUri: t.videoLocalPath || undefined,
+    mediaType: t.mediaType,
+    duration: t.durationMs || 180000,
+    quality: t.quality || 'auto',
+    bitrateLabel: t.bitrateLabel || 'AAC Master',
+    videoQualityLabel: t.videoQualityLabel || undefined,
+    audioFileSizeBytes: t.audioSizeBytes || 0,
+    videoFileSizeBytes: t.videoSizeBytes || 0,
+    fileSizeBytes: bytes,
+    fileSizeMB: `${(bytes / (1024 * 1024)).toFixed(1)} MB`,
+    downloadedAt: t.downloadedAtMs || Date.now(),
+    codec: t.codec,
+    sampleRate: t.sampleRate,
+    waveformPeaks: Array.isArray(t.waveformPeaks) ? t.waveformPeaks : undefined,
+    integratedLufs: t.integratedLufs,
+    replayGainDb: t.replayGainDb,
+    peakLinear: t.peakLinear,
   };
-
-  await Promise.all(
-    Array.from({ length: Math.min(CONCURRENCY, allUrls.length) }, () => worker())
-  );
-
-  let totalLength = 0;
-  for (const b of buffers) {
-    if (!b) throw new Error('Incomplete audio segment');
-    totalLength += b.byteLength;
-  }
-
-  const merged = new Uint8Array(totalLength);
-  let offset = 0;
-  for (const b of buffers) {
-    merged.set(b!, offset);
-    offset += b!.byteLength;
-  }
-
-  const b64 = uint8ToBase64(merged);
-  await FileSystem.writeAsStringAsync(tempPartUri, b64, {
-    encoding: FileSystem.EncodingType.Base64,
-  });
+  const platform = inferSourcePlatform(base);
+  if (platform) base.sourcePlatform = platform;
+  return base;
 }
 
-interface InnerTubeSessionContext {
-  apiKey: string;
-  visitorData: string;
-  fetchedAt: number;
-}
+class RustAudioDownloadService {
+  private cachedTracksById = new Map<string, DownloadedTrack>();
+  private inFlightDownloads = new Map<string, Promise<DownloadedTrack>>();
+  private activeJobMeta = new Map<
+    string,
+    {
+      title?: string;
+      artist?: string;
+      thumbnail?: string;
+      mode: DownloadMediaMode;
+      onProgress?: (progress: number) => void;
+    }
+  >();
+  private pausedTrackMeta = new Map<
+    string,
+    { track: Track; quality: AudioQualityOption; mode: DownloadMediaMode }
+  >();
+  private pausedResolvedMeta = new Map<string, ResolvedMediaDownloadRequest>();
+  private hasMigrated = false;
+  private migrationPromise: Promise<void> | null = null;
+  private progressUnsub: (() => void) | null = null;
+  private hasLoadedOnce = false;
+  private lastGlobalProgressEmitMs = new Map<string, number>();
 
-let cachedInnerTubeSession: InnerTubeSessionContext | null = null;
-
-async function fetchInnerTubeSession(cleanId: string, forceRefresh = false): Promise<InnerTubeSessionContext | null> {
-  if (
-    !forceRefresh &&
-    cachedInnerTubeSession &&
-    Date.now() - cachedInnerTubeSession.fetchedAt < 15 * 60 * 1000
-  ) {
-    return cachedInnerTubeSession;
+  constructor() {
+    this.ensureProgressSubscription();
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 4500);
-  try {
-    const res = await fetch(`https://www.youtube.com/watch?v=${cleanId}`, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': BROWSER_WATCH_USER_AGENT,
-        'Accept-Language': 'en-US,en;q=0.9',
-      },
+  private clearActiveTaskUi(videoId: string) {
+    this.lastGlobalProgressEmitMs.delete(videoId);
+    useDownloadProgressStore.getState().clearTaskProgress(videoId);
+    useDownloadStore.setState((s) => {
+      if (!s.activeDownloads[videoId]) return s;
+      const copy = { ...s.activeDownloads };
+      delete copy[videoId];
+      return { activeDownloads: copy };
     });
-    if (!res.ok) return cachedInnerTubeSession;
-    const html = await res.text();
-    const apiKeyMatch = html.match(/"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/);
-    const visitorMatch = html.match(/"VISITOR_DATA"\s*:\s*"([^"]+)"/);
-    if (apiKeyMatch?.[1]) {
-      cachedInnerTubeSession = {
-        apiKey: apiKeyMatch[1],
-        visitorData: visitorMatch?.[1] || cachedInnerTubeSession?.visitorData || '',
-        fetchedAt: Date.now(),
-      };
-      return cachedInnerTubeSession;
-    }
-    return cachedInnerTubeSession;
-  } catch {
-    return cachedInnerTubeSession;
-  } finally {
-    clearTimeout(timeout);
   }
-}
 
-function pickBestAudioUrls(streams: Array<{ url?: string; mimeType?: string; type?: string; format?: string; bitrate?: number | string }>): string[] {
-  const valid = streams.filter(
-    (s) =>
-      typeof s?.url === 'string' &&
-      s.url.startsWith('http') &&
-      !s.url.includes('.m3u8')
-  );
-  const ranked = [...valid].sort((a, b) => {
-    const aMime = `${a.mimeType || a.type || a.format || ''}`.toLowerCase();
-    const bMime = `${b.mimeType || b.type || b.format || ''}`.toLowerCase();
-    const aIsM4a = aMime.includes('mp4') || aMime.includes('m4a') ? 1 : 0;
-    const bIsM4a = bMime.includes('mp4') || bMime.includes('m4a') ? 1 : 0;
-    if (aIsM4a !== bIsM4a) return bIsM4a - aIsM4a;
-    return (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0);
-  });
-  return Array.from(new Set(ranked.map((s) => s.url!)));
-}
+  private pushThrottledTaskUi(
+    videoId: string,
+    defaults: {
+      title?: string;
+      artist?: string;
+      thumbnail?: string;
+      mode: DownloadMediaMode;
+    },
+    partial: Partial<DownloadProgressState>,
+    onProgress?: (progress: number) => void
+  ) {
+    const prevStoreTask = useDownloadStore.getState().activeDownloads[videoId];
+    const prevProgTask = useDownloadProgressStore.getState().tasks[videoId];
+    const prevStatus = prevProgTask?.status ?? prevStoreTask?.status ?? 'probing';
+    const prevProgress = prevProgTask?.progress ?? prevStoreTask?.progress ?? 0;
 
-function pickBestMuxedVideoFormats(
-  streams: Array<{
-    url?: string;
-    mimeType?: string;
-    type?: string;
-    container?: string;
-    qualityLabel?: string;
-    quality?: string;
-    height?: number;
-    itag?: number;
-    videoOnly?: boolean;
-  }>
-): Array<{ url: string; qualityLabel: string }> {
-  const valid = streams.filter((s) => {
-    if (typeof s?.url !== 'string' || !s.url.startsWith('http') || s.url.includes('.m3u8')) {
-      return false;
-    }
-    if (s.videoOnly === true) return false;
-    const mime = `${s.mimeType || s.type || s.container || ''}`.toLowerCase();
-    return mime.includes('mp4') || mime.includes('video');
-  });
-
-  const ranked = [...valid].sort((a, b) => {
-    const aHeight = Number(a.height) || parseInt(`${a.qualityLabel || a.quality || '0'}`, 10) || 0;
-    const bHeight = Number(b.height) || parseInt(`${b.qualityLabel || b.quality || '0'}`, 10) || 0;
-    const aIsMp4 = `${a.mimeType || a.type || a.container || ''}`.toLowerCase().includes('mp4') ? 1 : 0;
-    const bIsMp4 = `${b.mimeType || b.type || b.container || ''}`.toLowerCase().includes('mp4') ? 1 : 0;
-    if (aIsMp4 !== bIsMp4) return bIsMp4 - aIsMp4;
-    if (bHeight !== aHeight) return bHeight - aHeight;
-    return (Number(b.itag) || 0) - (Number(a.itag) || 0);
-  });
-
-  const seen = new Set<string>();
-  const out: Array<{ url: string; qualityLabel: string }> = [];
-  for (const s of ranked) {
-    if (s.url && !seen.has(s.url)) {
-      seen.add(s.url);
-      out.push({
-        url: s.url,
-        qualityLabel: s.qualityLabel || (s.height ? `${s.height}p MP4` : 'HD MP4'),
-      });
-    }
-  }
-  return out;
-}
-
-/**
- * Queries YouTube InnerTube player API for direct audio or progressive muxed video+audio streams
- * tied strictly to the exact videoId.
- */
-async function queryInnerTubeMediaCandidates(
-  cleanId: string,
-  mediaKind: 'audio' | 'video'
-): Promise<ResolvedStreamCandidate[]> {
-  const queryWithSession = async (session: InnerTubeSessionContext | null): Promise<ResolvedStreamCandidate[]> => {
-    const clients =
-      mediaKind === 'video'
-        ? [
-            {
-              priority: 0,
-              clientName: 'ANDROID_VR',
-              clientVersion: '1.60.19',
-              clientNameId: '28',
-              deviceMake: 'Oculus',
-              deviceModel: 'Quest 3',
-              osName: 'Android',
-              osVersion: '12L',
-              androidSdkVersion: 32,
-              hl: 'en',
-              gl: 'US',
-              ua: ANDROID_VR_USER_AGENT,
-            },
-            {
-              priority: 1,
-              clientName: 'ANDROID',
-              clientVersion: ANDROID_CLIENT_VERSION,
-              clientNameId: '3',
-              androidSdkVersion: 34,
-              hl: 'en',
-              gl: 'US',
-              ua: ANDROID_CLIENT_USER_AGENT,
-            },
-          ]
-        : [
-            {
-              priority: 0,
-              clientName: 'IOS',
-              clientVersion: IOS_CLIENT_VERSION,
-              clientNameId: '5',
-              deviceMake: 'Apple',
-              deviceModel: 'iPhone16,2',
-              osName: 'iPhone',
-              osVersion: '18.2.0.22C152',
-              hl: 'en',
-              gl: 'US',
-              ua: IOS_CLIENT_USER_AGENT,
-            },
-            {
-              priority: 1,
-              clientName: 'ANDROID_VR',
-              clientVersion: '1.60.19',
-              clientNameId: '28',
-              deviceMake: 'Oculus',
-              deviceModel: 'Quest 3',
-              osName: 'Android',
-              osVersion: '12L',
-              androidSdkVersion: 32,
-              hl: 'en',
-              gl: 'US',
-              ua: ANDROID_VR_USER_AGENT,
-            },
-            {
-              priority: 2,
-              clientName: 'ANDROID',
-              clientVersion: ANDROID_CLIENT_VERSION,
-              clientNameId: '3',
-              androidSdkVersion: 34,
-              hl: 'en',
-              gl: 'US',
-              ua: ANDROID_CLIENT_USER_AGENT,
-            },
-          ];
-
-    const playerEndpoint = session?.apiKey
-      ? `https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(session.apiKey)}&prettyPrint=false`
-      : 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
-
-    const settled = await Promise.allSettled(
-      clients.map(async (c: any) => {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 5000);
-        try {
-          const headers: Record<string, string> = {
-            'Content-Type': 'application/json',
-            'User-Agent': c.ua,
-            'X-YouTube-Client-Name': c.clientNameId,
-            'X-YouTube-Client-Version': c.clientVersion,
-          };
-          if (session?.visitorData) {
-            headers['X-Goog-Visitor-Id'] = session.visitorData;
-          }
-          const res = await fetch(playerEndpoint, {
-            method: 'POST',
-            signal: controller.signal,
-            headers,
-            body: JSON.stringify({
-              videoId: cleanId,
-              context: {
-                client: {
-                  clientName: c.clientName,
-                  clientVersion: c.clientVersion,
-                  ...(c.deviceMake ? { deviceMake: c.deviceMake } : {}),
-                  ...(c.deviceModel ? { deviceModel: c.deviceModel } : {}),
-                  ...(c.osName ? { osName: c.osName } : {}),
-                  ...(c.osVersion ? { osVersion: c.osVersion } : {}),
-                  ...(c.androidSdkVersion ? { androidSdkVersion: c.androidSdkVersion } : {}),
-                  ...(session?.visitorData ? { visitorData: session.visitorData } : {}),
-                  hl: c.hl,
-                  gl: c.gl,
-                },
-              },
-              contentCheckOk: true,
-              racyCheckOk: true,
-            }),
-          });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const json = await res.json();
-          const streamingData = json?.streamingData || {};
-
-          if (mediaKind === 'video') {
-            const muxed = pickBestMuxedVideoFormats(streamingData.formats || []);
-            if (muxed.length === 0) throw new Error('No direct muxed video formats');
-            return {
-              priority: c.priority,
-              candidates: muxed.map((item) => ({
-                url: item.url,
-                kind: 'direct' as const,
-                ext: 'mp4' as const,
-                qualityLabel: item.qualityLabel,
-                headers: { 'User-Agent': c.ua },
-              })),
-            };
-          }
-
-          const adaptive = streamingData.adaptiveFormats || [];
-          const audioFormats = adaptive.filter(
-            (f: any) => typeof f?.url === 'string' && `${f?.mimeType || ''}`.startsWith('audio/')
-          );
-          const urls = pickBestAudioUrls(audioFormats);
-          if (urls.length === 0) throw new Error('No direct audio formats');
-          return {
-            priority: c.priority,
-            candidates: urls.map((url) => ({
-              url,
-              kind: 'direct' as const,
-              ext: 'm4a' as const,
-              headers: { 'User-Agent': c.ua },
-            })),
-          };
-        } finally {
-          clearTimeout(timeout);
-        }
-      })
+    const nextStatus = partial.status ?? prevStatus;
+    const monotonicProgress = computeMonotonicProgress(
+      prevProgress,
+      partial.progress,
+      nextStatus
     );
 
-    const groups: Array<{ priority: number; candidates: ResolvedStreamCandidate[] }> = [];
-    for (const r of settled) {
-      if (r.status === 'fulfilled' && r.value.candidates.length > 0) {
-        groups.push(r.value);
-      }
-    }
-    groups.sort((a, b) => a.priority - b.priority);
-    return groups.flatMap((g) => g.candidates);
-  };
+    const title = partial.title ?? defaults.title ?? prevStoreTask?.title;
+    const artist = partial.artist ?? defaults.artist ?? prevStoreTask?.artist;
+    const thumbnail = partial.thumbnail ?? defaults.thumbnail ?? prevStoreTask?.thumbnail ?? '';
+    const writtenBytes = partial.writtenBytes ?? prevProgTask?.writtenBytes ?? prevStoreTask?.writtenBytes ?? 0;
+    const totalBytes = partial.totalBytes ?? prevProgTask?.totalBytes ?? prevStoreTask?.totalBytes ?? 0;
+    const downloadingMode = partial.downloadingMode ?? defaults.mode ?? prevStoreTask?.downloadingMode ?? 'audio';
+    const error = partial.error;
 
-  // Run fast direct query first (proven HTTP 206 across iOS/Android InnerTube), retry with watch session if needed
-  const directPass = await queryWithSession(null);
-  if (directPass.length > 0) return directPass;
+    // 1) Push to isolated 250ms throttled progress store (CompactQueuePill & QueueManagerModal)
+    useDownloadProgressStore.getState().pushThrottledProgress(videoId, {
+      title,
+      artist,
+      thumbnail,
+      progress: monotonicProgress,
+      writtenBytes,
+      totalBytes,
+      status: nextStatus,
+      error,
+    });
 
-  const session = await fetchInnerTubeSession(cleanId, false);
-  const firstPass = await queryWithSession(session);
-  if (firstPass.length > 0) return firstPass;
-
-  const refreshedSession = await fetchInnerTubeSession(cleanId, true);
-  if (refreshedSession && refreshedSession !== session) {
-    return queryWithSession(refreshedSession);
-  }
-  return [];
-}
-
-/**
- * Stage 1 Audio: Direct InnerTube (exact videoId)
- */
-async function extractInnerTubeAudioCandidates(cleanId: string): Promise<ResolvedStreamCandidate[]> {
-  return queryInnerTubeMediaCandidates(cleanId, 'audio');
-}
-
-/**
- * Stage 1 Video: Direct InnerTube progressive MP4 with video + AAC audio (exact videoId)
- */
-async function extractInnerTubeVideoCandidates(cleanId: string): Promise<ResolvedStreamCandidate[]> {
-  return queryInnerTubeMediaCandidates(cleanId, 'video');
-}
-
-/**
- * ⚡ Stage 2: Fast Parallel Stream Resolver via Piped & Invidious APIs
- */
-export async function extractPipedDirectAudioStream(videoId: string): Promise<string | null> {
-  const cleanId = videoId.replace(/[^a-zA-Z0-9_-]/g, '');
-  const pipedTasks = PIPED_INSTANCES.map(async (instance) => {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3000);
-    try {
-      const res = await fetch(`${instance}/streams/${cleanId}`, {
-        signal: controller.signal,
-        headers: {
-          Accept: 'application/json',
-          'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15',
+    // 2) Throttle global `useDownloadStore.activeDownloads` updates (>= 250ms during active download)
+    //    so Library / AlbumDetails NEVER experience a global re-render storm!
+    const now = Date.now();
+    const isStatusTransition = nextStatus !== prevStatus || nextStatus !== 'downloading';
+    const lastGlobal = this.lastGlobalProgressEmitMs.get(videoId) || 0;
+    if (isStatusTransition || now - lastGlobal >= PROGRESS_THROTTLE_MS) {
+      this.lastGlobalProgressEmitMs.set(videoId, now);
+      useDownloadStore.setState((s) => ({
+        activeDownloads: {
+          ...s.activeDownloads,
+          [videoId]: {
+            videoId,
+            title,
+            artist,
+            thumbnail,
+            progress: monotonicProgress,
+            writtenBytes,
+            totalBytes,
+            downloadingMode,
+            status: nextStatus,
+            error,
+          },
         },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      const urls = pickBestAudioUrls(data?.audioStreams || []);
-      if (urls.length > 0) return urls[0];
-      throw new Error('No audio streams');
-    } finally {
-      clearTimeout(timeout);
+      }));
+      onProgress?.(monotonicProgress);
     }
-  });
+  }
 
-  const invidiousTasks = INVIDIOUS_INSTANCES.map(async (instance) => {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3200);
-    try {
-      const res = await fetch(`${instance}/api/v1/videos/${cleanId}`, {
-        signal: controller.signal,
-        headers: { Accept: 'application/json' },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      const audioFormats = (data?.adaptiveFormats || []).filter(
-        (f: any) => typeof f?.type === 'string' && f.type.startsWith('audio/')
+  private ensureProgressSubscription() {
+    if (this.progressUnsub || !isNativeMediaEngineAvailable()) return;
+    this.progressUnsub = subscribeRustDownloadProgress((ev) => {
+      const meta = this.activeJobMeta.get(ev.videoId);
+      const mappedStatus: DownloadProgressState['status'] =
+        ev.status === 'analyzing'
+          ? 'downloading'
+          : ev.status === 'cancelled'
+            ? 'error'
+            : ev.status;
+
+      if (ev.status === 'cancelled') {
+        this.clearActiveTaskUi(ev.videoId);
+        return;
+      }
+
+      this.pushThrottledTaskUi(
+        ev.videoId,
+        {
+          title: meta?.title,
+          artist: meta?.artist,
+          thumbnail: meta?.thumbnail,
+          mode: (ev.mode as DownloadMediaMode) || meta?.mode || 'audio',
+        },
+        {
+          progress: ev.progress,
+          writtenBytes: ev.writtenBytes,
+          totalBytes: ev.totalBytes,
+          downloadingMode: (ev.mode as DownloadMediaMode) || meta?.mode || 'audio',
+          status: mappedStatus,
+          error: ev.errorMessage || undefined,
+        },
+        meta?.onProgress
       );
-      const urls = pickBestAudioUrls(audioFormats);
-      if (urls.length > 0) return urls[0];
-      throw new Error('No invidious audio streams');
-    } finally {
-      clearTimeout(timeout);
-    }
-  });
+    });
+  }
 
+  private syncMemoryCache(tracks: DownloadedTrack[]) {
+    this.cachedTracksById.clear();
+    for (const tr of tracks) {
+      if (tr?.videoId) {
+        this.cachedTracksById.set(tr.videoId, tr);
+      }
+    }
+    this.hasLoadedOnce = true;
+  }
+
+  private async runLegacyMigrationIfNeeded(): Promise<void> {
+    if (this.hasMigrated) return;
+    if (this.migrationPromise) {
+      await this.migrationPromise;
+      return;
+    }
+
+    this.migrationPromise = (async () => {
+      const rust = getNativeMediaEngine();
+      if (!rust) {
+        this.hasMigrated = true;
+        return;
+      }
+      try {
+        const flag = await AsyncStorage.getItem(RUST_MIGRATION_FLAG_KEY);
+        if (flag === '1') {
+          this.hasMigrated = true;
+          return;
+        }
+
+        let legacyJson = '';
+        try {
+          const info = await FileSystem.getInfoAsync(LEGACY_MANIFEST_FILE_PATH);
+          if (info.exists) {
+            legacyJson = await FileSystem.readAsStringAsync(LEGACY_MANIFEST_FILE_PATH);
+          }
+        } catch { }
+
+        if (!legacyJson) {
+          try {
+            legacyJson = (await AsyncStorage.getItem(DEVICE_OFFLINE_MANIFEST_KEY)) || '';
+          } catch { }
+        }
+
+        if (legacyJson && legacyJson.trim().startsWith('[')) {
+          await rust.migrateLegacyManifest(legacyJson).catch(() => 0);
+        }
+
+        await AsyncStorage.setItem(RUST_MIGRATION_FLAG_KEY, '1').catch(() => { });
+        await AsyncStorage.removeItem(DEVICE_OFFLINE_MANIFEST_KEY).catch(() => { });
+        await FileSystem.deleteAsync(LEGACY_MANIFEST_FILE_PATH, { idempotent: true }).catch(() => { });
+        this.hasMigrated = true;
+      } finally {
+        this.migrationPromise = null;
+      }
+    })();
+
+    await this.migrationPromise;
+  }
+
+  /**
+   * 0ms synchronous in-memory lookup once SQLite manifest has primed.
+   */
+  getLocalTrackFastSync(videoId?: string | null): DownloadedTrack | null {
+    if (!videoId) return null;
+    return this.cachedTracksById.get(videoId) ?? null;
+  }
+
+  async ensureDirectories(): Promise<void> {
+    await ensureJsFallbackDirs();
+  }
+
+  async getDownloadedTracks(): Promise < DownloadedTrack[] > {
+  await hydrateSourceMetadataStore();
+    const rust = getNativeMediaEngine();
+  const jsTracks = await listJsFallbackTracks().catch(() => []);
+
+  if(!rust) {
+    const enriched = jsTracks.map((t) => {
+      const plat = t.sourcePlatform || inferSourcePlatform(t);
+      return plat ? { ...t, sourcePlatform: plat } : t;
+    });
+    this.syncMemoryCache(enriched);
+    return enriched;
+  }
+
+    await this.runLegacyMigrationIfNeeded();
+  const rawTracks = await rust.listDownloadedTracks();
+  const rustMapped = rawTracks.map(mapRustTrackToDownloadedTrack);
+
+  // Merge Rust SQLite library + any JS fallback tracks without duplicating IDs
+  const seenIds = new Set(rustMapped.map((t) => t.videoId));
+  const merged = [...rustMapped];
+  for(const jt of jsTracks) {
+    if (!seenIds.has(jt.videoId)) {
+      const plat = jt.sourcePlatform || inferSourcePlatform(jt);
+      merged.push(plat ? { ...jt, sourcePlatform: plat } : jt);
+    }
+  }
+    this.syncMemoryCache(merged);
+
+  // Trigger quiet background backfill for any legacy-migrated tracks lacking waveform/LUFS
+  const missingAnalysis = rustMapped.filter(
+    (t) => !t.waveformPeaks || t.waveformPeaks.length === 0
+  );
+  if(missingAnalysis.length > 0) {
+  setTimeout(() => {
+    for (const item of missingAnalysis.slice(0, 5)) {
+      rust.backfillTrackAnalysis(item.videoId).catch(() => { });
+    }
+  }, 1500);
+}
+
+// Self-heal missing physical files silently in background after initial boot
+setTimeout(() => {
+  rust.pruneMissingFiles().catch(() => { });
+}, 2500);
+
+return merged;
+  }
+
+  async searchDownloadedTracks(query: string, limit: number = 100): Promise < DownloadedTrack[] > {
+  const rust = getNativeMediaEngine();
+  if(!rust) {
+    const q = query.trim().toLowerCase();
+    return Array.from(this.cachedTracksById.values()).filter(
+      (t) =>
+        t.title.toLowerCase().includes(q) ||
+        t.artist.toLowerCase().includes(q) ||
+        (t.album || '').toLowerCase().includes(q)
+    );
+  }
+    const raw = await rust.searchDownloadedTracks(query, limit);
+  return raw.map(mapRustTrackToDownloadedTrack);
+}
+
+  async getLocalTrack(videoId ?: string | null): Promise < DownloadedTrack | null > {
+  if(!videoId) return null;
+  if(this.hasLoadedOnce) {
+  const fast = this.cachedTracksById.get(videoId);
+  if (fast) return fast;
+}
+
+const rust = getNativeMediaEngine();
+if (rust) {
+  await this.runLegacyMigrationIfNeeded();
+  const found = await rust.getLocalTrack(videoId);
+  if (found) {
+    const mapped = mapRustTrackToDownloadedTrack(found);
+    this.cachedTracksById.set(videoId, mapped);
+    return mapped;
+  }
+}
+
+const jsFound = await getJsFallbackTrack(videoId).catch(() => null);
+if (jsFound) {
+  this.cachedTracksById.set(videoId, jsFound);
+  return jsFound;
+}
+
+this.cachedTracksById.delete(videoId);
+return null;
+  }
+
+getCachedAudioProbe(videoId ?: string | null): StreamProbeResult | null {
+  return streamProbeService.getCachedAudioProbe(videoId);
+}
+
+  async prewarmOnlineTrackForNativeProxy(track: Track): Promise < string | null > {
+  const probe = await streamProbeService.prewarmAudioProbe(track).catch(() => null);
+  if(!probe) return null;
+  return this.registerOnlineAudioProxy(track, probe).catch(() => null);
+}
+
+  async probeAudioStream(
+  track: Track,
+  quality: AudioQualityOption = 'auto',
+  onProgress ?: (progressRatio: number, statusText: string) => void
+  ): Promise < StreamProbeResult > {
+  return streamProbeService.probeAudioStream(track, quality, onProgress);
+}
+
+  async probeVideoStream(
+  track: Track,
+  onProgress ?: (progressRatio: number, statusText: string) => void
+  ) {
+  return streamProbeService.probeVideoStream(track, onProgress);
+}
+
+  /**
+   * Registers an online audio URL on the Rust localhost HTTP Range proxy (127.0.0.1)
+   * so iOS AVPlayer / TrackPlayer streams natively with custom headers and zero WKWebView stutter.
+   */
+  async registerOnlineAudioProxy(
+  track: Track,
+  probe: StreamProbeResult
+): Promise < string | null > {
+  const rust = getNativeMediaEngine();
+  if(!rust) return null;
+  const directCandidate = probe.candidates.find((c) => c.kind === 'direct');
+  if(!directCandidate) return null;
+
+  const mimeType = directCandidate.ext === 'mp3' ? 'audio/mpeg' : 'audio/mp4';
+  const streamId = track.videoId || `stream_${Date.now()}`;
   try {
-    return await Promise.any([...pipedTasks, ...invidiousTasks]);
+    const localUrl = await rust.registerProxyStream({
+      streamId,
+      upstreamUrl: directCandidate.url,
+      headers: directCandidate.headers || { 'User-Agent': MOBILE_SAFARI_USER_AGENT },
+      mimeType,
+    });
+    if(localUrl) {
+      rust.prefetchProxyStream(streamId).catch(() => { });
+    }
+      return localUrl;
   } catch {
     return null;
   }
 }
 
-async function extractPipedDirectVideoCandidates(videoId: string): Promise<ResolvedStreamCandidate[]> {
-  const cleanId = videoId.replace(/[^a-zA-Z0-9_-]/g, '');
-  const pipedTasks = PIPED_INSTANCES.map(async (instance) => {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3200);
-    try {
-      const res = await fetch(`${instance}/streams/${cleanId}`, {
-        signal: controller.signal,
-        headers: {
-          Accept: 'application/json',
-          'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15',
-        },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      const muxed = pickBestMuxedVideoFormats(data?.videoStreams || []);
-      if (muxed.length > 0) {
-        return muxed.map((m) => ({
-          url: m.url,
-          kind: 'direct' as const,
-          ext: 'mp4' as const,
-          qualityLabel: m.qualityLabel,
-          headers: { 'User-Agent': MOBILE_SAFARI_USER_AGENT },
-        }));
-      }
-      throw new Error('No muxed video streams');
-    } finally {
-      clearTimeout(timeout);
-    }
-  });
-
-  const invidiousTasks = INVIDIOUS_INSTANCES.map(async (instance) => {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3400);
-    try {
-      const res = await fetch(`${instance}/api/v1/videos/${cleanId}`, {
-        signal: controller.signal,
-        headers: { Accept: 'application/json' },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      const muxed = pickBestMuxedVideoFormats(data?.formatStreams || []);
-      if (muxed.length > 0) {
-        return muxed.map((m) => ({
-          url: m.url,
-          kind: 'direct' as const,
-          ext: 'mp4' as const,
-          qualityLabel: m.qualityLabel,
-          headers: { 'User-Agent': MOBILE_SAFARI_USER_AGENT },
-        }));
-      }
-      throw new Error('No invidious muxed video streams');
-    } finally {
-      clearTimeout(timeout);
-    }
-  });
-
-  try {
-    return await Promise.any([...pipedTasks, ...invidiousTasks]);
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Converter Mirror Fallback (supports both audio m4a & muxed mp4 video)
- */
-async function extractMirrorMediaStream(
-  cleanId: string,
-  format: 'm4a' | '720' | '360' = 'm4a',
-  onProgress?: (progressRatio: number, statusText: string) => void
-): Promise<string> {
-  const youtubeUrl = `https://www.youtube.com/watch?v=${cleanId}`;
-  const endpoints = [
-    `https://loader.to/ajax/download.php?format=${format}&url=${encodeURIComponent(youtubeUrl)}`,
-    `https://en.loader.to/ajax/download.php?format=${format}&url=${encodeURIComponent(youtubeUrl)}`,
-  ];
-
-  let conversionData: any = null;
-  for (const endpoint of endpoints) {
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8000);
-      const res = await fetch(endpoint, { signal: controller.signal });
-      clearTimeout(timeout);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.id || data.success) {
-          conversionData = data;
-          break;
-        }
-      }
-    } catch {
-      // Try next mirror
-    }
-  }
-
-  if (!conversionData || (!conversionData.id && !conversionData.progress_url)) {
-    throw new Error('تعذر استخراج الصوت من السيرفر. تأكد من الاتصال بالإنترنت وحاول مجدداً.');
-  }
-
-  const progressUrl =
-    conversionData.progress_url ||
-    `https://lto2.affadaffa.com/api/progress?id=${conversionData.id}`;
-
-  for (let poll = 0; poll < 12; poll++) {
-    await new Promise((resolve) => setTimeout(resolve, 1400));
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 6000);
-      const pRes = await fetch(progressUrl, { signal: controller.signal });
-      clearTimeout(timeout);
-      if (pRes.ok) {
-        const pData = await pRes.json();
-        const progressNum = Number(pData.progress) || 0;
-        const normalizedRatio = 0.08 + Math.min(progressNum / 1000, 1.0) * 0.25;
-        onProgress?.(normalizedRatio, pData.text || 'جاري تجهيز الملف الصوتي...');
-        if (typeof pData.download_url === 'string' && pData.download_url.startsWith('http')) {
-          return pData.download_url;
-        }
-      }
-    } catch {
-      // Retry poll
-    }
-  }
-
-  throw new Error('استغرق تجهيز المقطع وقتاً طويلاً. يرجى المحاولة مرة أخرى.');
-}
-
-/**
- * 🎵 Extract Genuine Audio Stream (InnerTube + Piped/Invidious + Mirror Cascade)
- */
-export async function extractRealYouTubeAudioStream(
-  videoId: string,
-  _quality: AudioQualityOption = 'auto',
-  onProgress?: (progressRatio: number, statusText: string) => void
-): Promise<string> {
-  const cleanId = videoId.replace(/[^a-zA-Z0-9_-]/g, '');
-
-  // 1. Direct InnerTube (fastest native bitrate match)
-  const innerTubeCandidates = await extractInnerTubeAudioCandidates(cleanId);
-  if (innerTubeCandidates.length > 0) {
-    onProgress?.(0.32, 'تم العثور على البث الصوتي الأصلي');
-    return innerTubeCandidates[0].url;
-  }
-
-  // 2. Piped + Invidious parallel race
-  const mirrorStreamUrl = await extractPipedDirectAudioStream(cleanId);
-  if (mirrorStreamUrl) {
-    onProgress?.(0.32, 'تم تجهيز التدفق الصوتي النقي');
-    return mirrorStreamUrl;
-  }
-
-  // 3. Final converter fallback
-  return extractMirrorMediaStream(cleanId, 'm4a', onProgress);
-}
-
-/**
- * Verify downloaded media file is genuine audio/video (not HTML error or empty blob)
- */
-async function verifyMediaFileIntegrity(
-  uri: string,
-  minBytes: number = MIN_AUDIO_BYTES
-): Promise<{ ok: boolean; size: number }> {
-  try {
-    const info = await FileSystem.getInfoAsync(uri);
-    const size = (info as any).size || 0;
-    if (!info.exists || size < minBytes) {
-      return { ok: false, size };
-    }
-    const headerSnippet = await FileSystem.readAsStringAsync(uri, { length: 128, position: 0 }).catch(() => '');
-    const lower = headerSnippet.trim().toLowerCase();
-    if (
-      lower.startsWith('<!doctype') ||
-      lower.startsWith('<html') ||
-      lower.startsWith('<head') ||
-      lower.startsWith('{"error"') ||
-      lower.startsWith('#extm3u')
-    ) {
-      return { ok: false, size };
-    }
-    return { ok: true, size };
-  } catch {
-    return { ok: false, size: 0 };
-  }
-}
-
-async function verifyAudioFileIntegrity(uri: string): Promise<{ ok: boolean; size: number }> {
-  return verifyMediaFileIntegrity(uri, MIN_AUDIO_BYTES);
-}
-
-/**
- * Persist crisp High-Definition square/HD cover art locally for offline UI & White Widget.
- */
-async function persistLocalHqArtwork(
-  track: Track,
-  cleanId: string
-): Promise<string> {
-  const artworkTargetUri = `${TRACKS_DIR}${cleanId}_art.jpg`;
-  const remoteArt =
-    getUniversalStudioArtwork(track.thumbnail, track.title, track.artist, track.videoId) ||
-    track.thumbnail ||
-    '';
-
-  try {
-    const squareUri = await resolveLockScreenSquareArtworkAsync(
-      remoteArt,
-      track.title,
-      track.artist,
-      track.videoId
-    ).catch(() => '');
-
-    if (squareUri) {
-      if (squareUri.startsWith('file://')) {
-        await FileSystem.copyAsync({ from: squareUri, to: artworkTargetUri }).catch(() => {});
-        const info = await FileSystem.getInfoAsync(artworkTargetUri).catch(() => ({ exists: false } as any));
-        if (info.exists && (info.size || 0) >= 512) {
-          return artworkTargetUri;
-        }
-      } else if (squareUri.startsWith('http')) {
-        const res = await FileSystem.downloadAsync(squareUri, artworkTargetUri).catch(() => null);
-        if (res?.uri) {
-          const info = await FileSystem.getInfoAsync(res.uri).catch(() => ({ exists: false } as any));
-          if (info.exists && (info.size || 0) >= 512) {
-            return res.uri;
-          }
-        }
-      }
-    }
-  } catch {
-    // Fall through to direct candidate URLs
-  }
-
-  const artCandidates = Array.from(
-    new Set(
-      [
-        remoteArt,
-        track.thumbnail || '',
-        isValidYouTubeId(track.videoId)
-          ? `https://i.ytimg.com/vi/${track.videoId.trim()}/maxresdefault.jpg`
-          : '',
-        isValidYouTubeId(track.videoId)
-          ? `https://i.ytimg.com/vi/${track.videoId.trim()}/hqdefault.jpg`
-          : '',
-      ].filter((u) => Boolean(u && u.startsWith('http')))
-    )
-  );
-
-  for (const artUrl of artCandidates) {
-    try {
-      const res = await FileSystem.downloadAsync(artUrl, artworkTargetUri);
-      if (res?.uri && (!res.status || res.status < 400)) {
-        const info = await FileSystem.getInfoAsync(res.uri).catch(() => ({ exists: false } as any));
-        if (info.exists && (info.size || 0) >= 1024) {
-          return res.uri;
-        }
-      }
-    } catch {
-      // Try next candidate
-    }
-  }
-  return '';
-}
-
-/**
- * Fast preflight verification: aborts unreachable / HTTP 403 PO-Token-gated streams
- * in ~150ms before entering file download, keeping only streams that serve real bytes.
- */
-async function preflightVerifiedCandidates(
-  candidates: ResolvedStreamCandidate[],
-  minBytes: number
-): Promise<ResolvedStreamCandidate[]> {
-  if (candidates.length === 0) return [];
-  const checks = await Promise.allSettled(
-    candidates.map(async (c) => {
-      if (c.url.startsWith('file://') || c.kind === 'hls_m4a' || c.kind === 'hls_mp3') {
-        return c;
-      }
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 3200);
-      try {
-        const res = await fetch(c.url, {
-          method: 'GET',
-          signal: controller.signal,
-          headers: c.headers || { 'User-Agent': MOBILE_SAFARI_USER_AGENT },
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const cl = Number(res.headers.get('content-length') || 0);
-        if (cl > 0 && cl < minBytes) {
-          throw new Error(`Content too small (${cl})`);
-        }
-        return c;
-      } finally {
-        controller.abort();
-        clearTimeout(timeout);
-      }
-    })
-  );
-
-  const valid: ResolvedStreamCandidate[] = [];
-  for (const res of checks) {
-    if (res.status === 'fulfilled') {
-      valid.push(res.value);
-    }
-  }
-  return valid;
-}
-
-/**
- * Shared atomic media candidate downloader with range-scaled progress reporting
- * and native DownloadResumable Pause/Resume snapshot support.
- */
-async function downloadCandidatesToLocalFile(params: {
-  candidates: ResolvedStreamCandidate[];
-  cleanId: string;
-  mediaKind: 'audio' | 'video';
-  progressStart: number;
-  progressEnd: number;
-  onProgress: (ratio: number, writtenBytes: number, totalBytes: number) => void;
-  job?: DownloadJobController;
-  resumeSnapshot?: DownloadPauseSnapshot | null;
-}): Promise<{ localUri: string; size: number; qualityLabel?: string }> {
-  const {
-    candidates,
-    cleanId,
-    mediaKind,
-    progressStart,
-    progressEnd,
-    onProgress,
-    job,
-    resumeSnapshot,
-  } = params;
-  const tempPartUri = `${TRACKS_DIR}${cleanId}.${mediaKind}.part`;
-  const minBytes = mediaKind === 'video' ? MIN_VIDEO_BYTES : MIN_AUDIO_BYTES;
-  let lastError: any = null;
-
-  const checkAborted = () => {
-    if (job?.cancelRequested) throw new Error(CANCEL_SENTINEL);
-    if (job?.pauseRequested) throw new Error(PAUSE_SENTINEL);
-  };
-
-  const finalizeTempFile = async (
-    resolvedExt: string,
-    label?: string
-  ): Promise<{ localUri: string; size: number; qualityLabel?: string } | null> => {
-    const targetLocalUri =
-      mediaKind === 'video'
-        ? `${TRACKS_DIR}${cleanId}.mp4`
-        : resolvedExt === 'mp4'
-          ? `${TRACKS_DIR}${cleanId}_aud.mp4`
-          : `${TRACKS_DIR}${cleanId}.${resolvedExt}`;
-
-    const { ok, size } = await verifyMediaFileIntegrity(tempPartUri, minBytes);
-    if (!ok) {
-      await FileSystem.deleteAsync(tempPartUri, { idempotent: true }).catch(() => {});
-      lastError = new Error(`Downloaded ${mediaKind} file invalid (${(size / 1024).toFixed(1)} KB)`);
-      return null;
-    }
-
-    if (mediaKind === 'audio') {
-      await FileSystem.deleteAsync(`${TRACKS_DIR}${cleanId}.m4a`, { idempotent: true }).catch(() => {});
-      await FileSystem.deleteAsync(`${TRACKS_DIR}${cleanId}.mp3`, { idempotent: true }).catch(() => {});
-      await FileSystem.deleteAsync(`${TRACKS_DIR}${cleanId}_aud.mp4`, { idempotent: true }).catch(() => {});
-    } else {
-      await FileSystem.deleteAsync(`${TRACKS_DIR}${cleanId}.mp4`, { idempotent: true }).catch(() => {});
-    }
-
-    await FileSystem.moveAsync({ from: tempPartUri, to: targetLocalUri });
-    return { localUri: targetLocalUri, size, qualityLabel: label };
-  };
-
-  // Fast Path: Resume from an active OS DownloadPauseState snapshot if present
-  if (resumeSnapshot && resumeSnapshot.mediaKind === mediaKind && resumeSnapshot.savable?.url) {
-    checkAborted();
-    try {
-      const savable = resumeSnapshot.savable;
-      const resumed = FileSystem.createDownloadResumable(
-        savable.url,
-        savable.fileUri || tempPartUri,
-        savable.options,
-        (downloadProgress) => {
-          const expected = downloadProgress.totalBytesExpectedToWrite;
-          const written = downloadProgress.totalBytesWritten;
-          const rawFraction = expected > 0 ? Math.min(written / expected, 1) : 0.45;
-          const scaled = progressStart + rawFraction * (progressEnd - progressStart);
-          onProgress(Math.min(progressEnd, Math.max(progressStart, scaled)), written, expected);
-        },
-        savable.resumeData
-      );
-      if (job) job.resumable = resumed;
-      const result = savable.resumeData
-        ? await resumed.resumeAsync()
-        : await resumed.downloadAsync();
-      checkAborted();
-      if (result?.uri && (!(result as any).status || (result as any).status < 400)) {
-        const lower = savable.url.toLowerCase();
-        const extFromUrl = lower.includes('.mp3') ? 'mp3' : lower.includes('mp4') ? 'mp4' : 'm4a';
-        const done = await finalizeTempFile(extFromUrl, resumeSnapshot.qualityLabel);
-        if (done) return done;
-      }
-    } catch (resumeErr: any) {
-      checkAborted();
-      lastError = resumeErr;
-      await FileSystem.deleteAsync(tempPartUri, { idempotent: true }).catch(() => {});
-    } finally {
-      if (job) job.resumable = null;
-    }
-  }
-
-  for (let i = 0; i < candidates.length; i++) {
-    checkAborted();
-    const { url: streamUrl, kind = 'direct', ext, qualityLabel, headers: candidateHeaders } = candidates[i];
-    const resolvedAudioExt = ext || (streamUrl.toLowerCase().includes('.mp3') ? 'mp3' : 'm4a');
-
-    onProgress(progressStart, 0, 0);
-
-    try {
-      await FileSystem.deleteAsync(tempPartUri, { idempotent: true }).catch(() => {});
-
-      if (streamUrl.startsWith('file://')) {
-        await FileSystem.copyAsync({ from: streamUrl, to: tempPartUri });
-      } else if (kind === 'hls_m4a' || kind === 'hls_mp3') {
-        await downloadHlsSegmentsToFile(
-          streamUrl,
-          tempPartUri,
-          (pct, written, total) => {
-            const scaled = progressStart + pct * (progressEnd - progressStart);
-            onProgress(Math.min(progressEnd, Math.max(progressStart, scaled)), written, total);
-          },
-          job
-        );
-      } else {
-        const resumable = FileSystem.createDownloadResumable(
-          streamUrl,
-          tempPartUri,
-          {
-            headers: candidateHeaders || {
-              'User-Agent': MOBILE_SAFARI_USER_AGENT,
-            },
-          },
-          (downloadProgress) => {
-            const expected = downloadProgress.totalBytesExpectedToWrite;
-            const written = downloadProgress.totalBytesWritten;
-            const rawFraction = expected > 0 ? Math.min(written / expected, 1) : 0.45;
-            const scaled = progressStart + rawFraction * (progressEnd - progressStart);
-            onProgress(Math.min(progressEnd, Math.max(progressStart, scaled)), written, expected);
-          }
-        );
-        if (job) job.resumable = resumable;
-        const result = await resumable.downloadAsync();
-        if (job) job.resumable = null;
-        checkAborted();
-        if (!result?.uri) {
-          throw new Error(`Empty response from source #${i + 1}`);
-        }
-        if ((result as any).status && (result as any).status >= 400) {
-          throw new Error(`HTTP ${(result as any).status} from source #${i + 1}`);
-        }
-      }
-
-      checkAborted();
-      const done = await finalizeTempFile(resolvedAudioExt, qualityLabel);
-      if (done) return done;
-    } catch (candidateErr: any) {
-      if (job) job.resumable = null;
-      if (job?.cancelRequested) {
-        await FileSystem.deleteAsync(tempPartUri, { idempotent: true }).catch(() => {});
-        throw new Error(CANCEL_SENTINEL);
-      }
-      if (job?.pauseRequested || candidateErr?.message === PAUSE_SENTINEL) {
-        if (job && !job.pauseSnapshot) {
-          job.pauseSnapshot = null;
-        }
-        throw new Error(PAUSE_SENTINEL);
-      }
-      lastError = candidateErr;
-      await FileSystem.deleteAsync(tempPartUri, { idempotent: true }).catch(() => {});
-    }
-  }
-
-  throw lastError || new Error(`Could not download ${mediaKind} file`);
-}
-
-/**
- * 🔍 Inspect physical device offline storage and log files + sizes
- */
-export const inspectOfflineStorage = async (): Promise<void> => {
-  try {
-    const info = await FileSystem.getInfoAsync(TRACKS_DIR);
-    if (!info.exists) return;
-    const files = await FileSystem.readDirectoryAsync(TRACKS_DIR);
-    console.log(`[Storage Check] Offline files ready: ${files.length}`);
-  } catch {
-    // Non-blocking
-  }
-};
-
-class AudioDownloadService {
-  private inFlightProbes = new Map<
-    string,
-    Promise<{
-      streamUrl: string;
-      candidateUrls: string[];
-      candidates: ResolvedStreamCandidate[];
-      bitrateLabel: string;
-    }>
-  >();
-  private inFlightDownloads = new Map<string, Promise<DownloadedTrack>>();
-  private activeJobs = new Map<string, DownloadJobController>();
-  private pausedDownloads = new Map<string, PausedDownloadRecord>();
-  private cachedTracksById = new Map<string, DownloadedTrack>();
-  private hasLoadedManifestCache = false;
-  private manifestPrimePromise: Promise<void> | null = null;
-
-  private syncCacheFromTracks(tracks: DownloadedTrack[]): void {
-    this.cachedTracksById.clear();
-    for (const track of tracks) {
-      if (track?.videoId) {
-        this.cachedTracksById.set(track.videoId, track);
-      }
-    }
-    this.hasLoadedManifestCache = true;
-  }
-
-  private async primeManifestCacheFast(): Promise<void> {
-    if (this.hasLoadedManifestCache) return;
-    if (this.manifestPrimePromise) {
-      await this.manifestPrimePromise;
-      return;
-    }
-
-    this.manifestPrimePromise = (async () => {
-      try {
-        await this.ensureDirectories();
-        let manifestList: DownloadedTrack[] = [];
-
-        try {
-          const fileInfo = await FileSystem.getInfoAsync(MANIFEST_FILE_PATH);
-          if (fileInfo.exists) {
-            const content = await FileSystem.readAsStringAsync(MANIFEST_FILE_PATH);
-            const parsed = JSON.parse(content);
-            if (Array.isArray(parsed)) manifestList = parsed;
-          }
-        } catch {}
-
-        if (manifestList.length === 0) {
-          try {
-            const raw = await AsyncStorage.getItem(DEVICE_OFFLINE_MANIFEST_KEY);
-            if (raw) {
-              const parsed = JSON.parse(raw);
-              if (Array.isArray(parsed)) manifestList = parsed;
-            }
-          } catch {}
-        }
-
-        this.syncCacheFromTracks(manifestList);
-      } finally {
-        this.manifestPrimePromise = null;
-      }
-    })();
-
-    await this.manifestPrimePromise;
-  }
-
-  async ensureDirectories(): Promise<void> {
-    try {
-      const dirInfo = await FileSystem.getInfoAsync(TRACKS_DIR);
-      if (!dirInfo.exists) {
-        await FileSystem.makeDirectoryAsync(TRACKS_DIR, { intermediates: true });
-      }
-    } catch (e) {
-      console.warn('[DownloadService] Failed to create directories:', e);
-    }
-  }
-
-  async getDownloadedTracks(): Promise<DownloadedTrack[]> {
-    await this.ensureDirectories();
-
-    let manifestList: DownloadedTrack[] = [];
-
-    try {
-      const fileInfo = await FileSystem.getInfoAsync(MANIFEST_FILE_PATH);
-      if (fileInfo.exists) {
-        const content = await FileSystem.readAsStringAsync(MANIFEST_FILE_PATH);
-        const parsed = JSON.parse(content);
-        if (Array.isArray(parsed)) manifestList = parsed;
-      }
-    } catch (e) {
-      console.warn('[DownloadService] Error reading manifest file:', e);
-    }
-
-    if (manifestList.length === 0) {
-      try {
-        const raw = await AsyncStorage.getItem(DEVICE_OFFLINE_MANIFEST_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) manifestList = parsed;
-        }
-      } catch (e) {
-        console.warn('[DownloadService] Error reading AsyncStorage manifest:', e);
-      }
-    }
-
-    const validTracks: DownloadedTrack[] = [];
-    let hasChanged = false;
-
-    for (const track of manifestList) {
-      if (!track?.videoId) {
-        hasChanged = true;
-        continue;
-      }
-
-      const audioCheck = track.audioLocalUri
-        ? await verifyMediaFileIntegrity(track.audioLocalUri, MIN_AUDIO_BYTES)
-        : { ok: false, size: 0 };
-      const videoCheck = track.videoLocalUri
-        ? await verifyMediaFileIntegrity(track.videoLocalUri, MIN_VIDEO_BYTES)
-        : { ok: false, size: 0 };
-
-      if (!audioCheck.ok && track.audioLocalUri) {
-        hasChanged = true;
-        await FileSystem.deleteAsync(track.audioLocalUri, { idempotent: true }).catch(() => {});
-      }
-      if (!videoCheck.ok && track.videoLocalUri) {
-        hasChanged = true;
-        await FileSystem.deleteAsync(track.videoLocalUri, { idempotent: true }).catch(() => {});
-      }
-
-      if (audioCheck.ok || videoCheck.ok) {
-        let validArtworkUri = track.artworkLocalUri || '';
-        if (validArtworkUri) {
-          const artInfo = await FileSystem.getInfoAsync(validArtworkUri).catch(() => ({ exists: false } as any));
-          if (!artInfo.exists || (artInfo.size || 0) < 512) {
-            validArtworkUri = '';
-          }
-        }
-        const resolvedAudioUri = audioCheck.ok ? track.audioLocalUri : '';
-        const resolvedVideoUri = videoCheck.ok ? track.videoLocalUri : undefined;
-        const resolvedMode: DownloadMediaMode =
-          audioCheck.ok && videoCheck.ok ? 'full' : videoCheck.ok ? 'video' : 'audio';
-        const isSharedFile = Boolean(
-          resolvedAudioUri && resolvedVideoUri && resolvedAudioUri === resolvedVideoUri
-        );
-        const combinedBytes = isSharedFile
-          ? videoCheck.size
-          : (audioCheck.ok ? audioCheck.size : 0) + (videoCheck.ok ? videoCheck.size : 0);
-
-        validTracks.push({
-          ...track,
-          artworkLocalUri: validArtworkUri,
-          audioLocalUri: resolvedAudioUri,
-          videoLocalUri: resolvedVideoUri,
-          mediaType: resolvedMode,
-          audioFileSizeBytes: audioCheck.ok ? (isSharedFile ? 0 : audioCheck.size) : 0,
-          videoFileSizeBytes: videoCheck.ok ? videoCheck.size : 0,
-          fileSizeBytes: combinedBytes,
-          fileSizeMB: `${(combinedBytes / (1024 * 1024)).toFixed(1)} MB`,
-        });
-      } else {
-        hasChanged = true;
-      }
-    }
-
-    if (hasChanged) {
-      await this.saveManifest(validTracks);
-    } else {
-      this.syncCacheFromTracks(validTracks);
-    }
-
-    return validTracks;
-  }
-
-  private async saveManifest(tracks: DownloadedTrack[]): Promise<void> {
-    const trimmed = tracks.slice(0, MAX_LOCAL_MANIFEST_ITEMS);
-    this.syncCacheFromTracks(trimmed);
-    const json = JSON.stringify(trimmed, null, 2);
-    try {
-      await FileSystem.writeAsStringAsync(MANIFEST_FILE_PATH, json);
-    } catch (e) {
-      console.warn('[DownloadService] Failed to write manifest file:', e);
-    }
-    try {
-      await AsyncStorage.setItem(DEVICE_OFFLINE_MANIFEST_KEY, json);
-    } catch (e) {
-      console.warn('[DownloadService] Failed to save manifest to AsyncStorage:', e);
-    }
-  }
-
-  async getLocalTrack(videoId?: string | null): Promise<DownloadedTrack | null> {
-    if (!videoId) return null;
-
-    if (!this.hasLoadedManifestCache) {
-      await this.primeManifestCacheFast();
-    }
-
-    const found = this.cachedTracksById.get(videoId);
-    if (!found) return null;
-
-    const audioCheck = found.audioLocalUri
-      ? await verifyMediaFileIntegrity(found.audioLocalUri, MIN_AUDIO_BYTES)
-      : { ok: false, size: 0 };
-    const videoCheck = found.videoLocalUri
-      ? await verifyMediaFileIntegrity(found.videoLocalUri, MIN_VIDEO_BYTES)
-      : { ok: false, size: 0 };
-
-    if (!audioCheck.ok && !videoCheck.ok) {
-      this.cachedTracksById.delete(videoId);
-      return null;
-    }
-
-    if (found.artworkLocalUri) {
-      const artInfo = await FileSystem.getInfoAsync(found.artworkLocalUri).catch(() => ({ exists: false } as any));
-      if (!artInfo.exists || (artInfo.size || 0) < 512) {
-        found.artworkLocalUri = '';
-      }
-    }
-
-    const mediaType: DownloadMediaMode =
-      audioCheck.ok && videoCheck.ok ? 'full' : videoCheck.ok ? 'video' : 'audio';
-
-    return {
-      ...found,
-      audioLocalUri: audioCheck.ok ? found.audioLocalUri : '',
-      videoLocalUri: videoCheck.ok ? found.videoLocalUri : undefined,
-      mediaType,
-      audioFileSizeBytes: audioCheck.ok ? audioCheck.size : 0,
-      videoFileSizeBytes: videoCheck.ok ? videoCheck.size : 0,
-    };
-  }
-
-  async probeVideoStream(
-    track: Track,
-    onProgress?: (progressRatio: number, statusText: string) => void
-  ): Promise<{
-    streamUrl: string;
-    candidateUrls: string[];
-    candidates: ResolvedStreamCandidate[];
-    videoQualityLabel: string;
-  }> {
-    const probeKey = `video:${track.videoId || 'unknown'}`;
-    if (this.inFlightProbes.has(probeKey)) {
-      const cached = await this.inFlightProbes.get(probeKey)!;
-      return {
-        streamUrl: cached.streamUrl,
-        candidateUrls: cached.candidateUrls,
-        candidates: cached.candidates,
-        videoQualityLabel: cached.bitrateLabel,
-      };
-    }
-
-    const probePromise = this.executeProbeVideoStream(track, onProgress);
-    this.inFlightProbes.set(probeKey, probePromise);
-    try {
-      const resolved = await probePromise;
-      return {
-        streamUrl: resolved.streamUrl,
-        candidateUrls: resolved.candidateUrls,
-        candidates: resolved.candidates,
-        videoQualityLabel: resolved.bitrateLabel,
-      };
-    } finally {
-      this.inFlightProbes.delete(probeKey);
-    }
-  }
-
-  private async executeProbeVideoStream(
-    track: Track,
-    onProgress?: (progressRatio: number, statusText: string) => void
-  ): Promise<{
-    streamUrl: string;
-    candidateUrls: string[];
-    candidates: ResolvedStreamCandidate[];
-    bitrateLabel: string;
-  }> {
-    const candidates: ResolvedStreamCandidate[] = [];
-    const seenUrls = new Set<string>();
-    const addCandidate = (candidate: ResolvedStreamCandidate) => {
-      if (!candidate.url || seenUrls.has(candidate.url)) return;
-      seenUrls.add(candidate.url);
-      candidates.push(candidate);
-    };
-
-    const rawVid = track.videoId?.trim() || '';
-    if (isValidYouTubeId(rawVid)) {
-      onProgress?.(0.12, 'جاري استخراج الفيديو الأصلي...');
-      const ytVideoRaw = await extractInnerTubeVideoCandidates(rawVid).catch(() => []);
-      const ytVideoVerified = await preflightVerifiedCandidates(ytVideoRaw, MIN_VIDEO_BYTES);
-      for (const c of ytVideoVerified) addCandidate(c);
-
-      if (candidates.length === 0) {
-        onProgress?.(0.2, 'جاري فحص خوادم الفيديو البديلة...');
-        const mirrorVideoRaw = await extractPipedDirectVideoCandidates(rawVid).catch(() => []);
-        const mirrorVideoVerified = await preflightVerifiedCandidates(mirrorVideoRaw, MIN_VIDEO_BYTES);
-        for (const c of mirrorVideoVerified) addCandidate(c);
-      }
-
-      if (candidates.length === 0) {
-        onProgress?.(0.26, 'جاري تجهيز ملف الفيديو MP4...');
-        const mirrorMp4 = await extractMirrorMediaStream(rawVid, '360', onProgress).catch(() => '');
-        if (mirrorMp4) {
-          addCandidate({
-            url: mirrorMp4,
-            kind: 'direct',
-            ext: 'mp4',
-            qualityLabel: '360p MP4',
-            headers: { 'User-Agent': MOBILE_SAFARI_USER_AGENT },
-          });
-        }
-      }
-    }
-
-    if (candidates.length === 0) {
-      throw new Error('تعذر العثور على مصدر فيديو متاح لهذا المقطع حالياً.');
-    }
-
-    onProgress?.(0.32, 'تم تجهيز مصادر الفيديو الأصلية');
-
-    return {
-      streamUrl: candidates[0].url,
-      candidateUrls: candidates.map((c) => c.url),
-      candidates,
-      bitrateLabel: candidates[0].qualityLabel || 'HD MP4',
-    };
-  }
-
-  async probeAudioStream(
-    track: Track,
-    quality: AudioQualityOption = 'auto',
-    onProgress?: (progressRatio: number, statusText: string) => void
-  ): Promise<{
-    streamUrl: string;
-    candidateUrls: string[];
-    candidates: ResolvedStreamCandidate[];
-    bitrateLabel: string;
-  }> {
-    const probeKey = track.videoId || track.audioUrl || 'unknown';
-    if (this.inFlightProbes.has(probeKey)) {
-      return this.inFlightProbes.get(probeKey)!;
-    }
-
-    const probePromise = this.executeProbeAudioStream(track, quality, onProgress);
-    this.inFlightProbes.set(probeKey, probePromise);
-    try {
-      return await probePromise;
-    } finally {
-      this.inFlightProbes.delete(probeKey);
-    }
-  }
-
-  private async executeProbeAudioStream(
-    track: Track,
-    _quality: AudioQualityOption = 'auto',
-    onProgress?: (progressRatio: number, statusText: string) => void
-  ): Promise<{
-    streamUrl: string;
-    candidateUrls: string[];
-    candidates: ResolvedStreamCandidate[];
-    bitrateLabel: string;
-  }> {
-    const candidates: ResolvedStreamCandidate[] = [];
-    const seenUrls = new Set<string>();
-    const addCandidate = (candidate: ResolvedStreamCandidate) => {
-      if (!candidate.url || seenUrls.has(candidate.url)) return;
-      seenUrls.add(candidate.url);
-      candidates.push(candidate);
-    };
-    const bitrateLabel = 'AAC Master';
-
-    if (
-      track.audioUrl &&
-      (track.audioUrl.startsWith('http') || track.audioUrl.startsWith('file://')) &&
-      !track.audioUrl.includes('soundhelix.com')
-    ) {
-      const explicitExt: 'm4a' | 'mp3' = track.audioUrl.toLowerCase().includes('.mp3') ? 'mp3' : 'm4a';
-      addCandidate({
-        url: track.audioUrl,
-        kind: 'direct',
-        ext: explicitExt,
-        headers: { 'User-Agent': MOBILE_SAFARI_USER_AGENT },
-      });
-    }
-
-    // 1. Direct InnerTube adaptive audio (verified no-403 preflight)
-    if (candidates.length === 0 && isValidYouTubeId(track.videoId)) {
-      const cleanId = track.videoId.trim();
-      onProgress?.(0.10, 'جاري فحص النسخة الصوتية الأصلية...');
-      const ytAudioRaw = await extractInnerTubeAudioCandidates(cleanId).catch(() => []);
-      const ytAudioVerified = await preflightVerifiedCandidates(ytAudioRaw, MIN_AUDIO_BYTES);
-      for (const c of ytAudioVerified) {
-        addCandidate(c);
-      }
-    }
-
-    // 2. Exact-Track Mirrors: Piped & Invidious audio for exact videoId
-    if (candidates.length === 0 && isValidYouTubeId(track.videoId)) {
-      const cleanId = track.videoId.trim();
-      onProgress?.(0.16, 'جاري الاتصال بمصدر الصوت المباشر...');
-      const pipedUrl = await extractPipedDirectAudioStream(cleanId).catch(() => null);
-      if (pipedUrl) {
-        const verified = await preflightVerifiedCandidates(
-          [{ url: pipedUrl, kind: 'direct', ext: 'm4a', headers: { 'User-Agent': MOBILE_SAFARI_USER_AGENT } }],
-          MIN_AUDIO_BYTES
-        );
-        for (const c of verified) addCandidate(c);
-      }
-    }
-
-    // 3. Exact-Track Converter Mirror (exact videoId -> m4a)
-    if (candidates.length === 0 && isValidYouTubeId(track.videoId)) {
-      const cleanId = track.videoId.trim();
-      const mirrorUrl = await extractMirrorMediaStream(cleanId, 'm4a', onProgress).catch(() => '');
-      if (mirrorUrl) {
-        const verified = await preflightVerifiedCandidates(
-          [{ url: mirrorUrl, kind: 'direct', ext: 'm4a', headers: { 'User-Agent': MOBILE_SAFARI_USER_AGENT } }],
-          MIN_AUDIO_BYTES
-        );
-        for (const c of verified) addCandidate(c);
-      }
-    }
-
-    // 4. Guaranteed Exact-Track Progressive MP4 Audio+Video (ANDROID itag 18, HTTP 200 verified end-to-end)
-    if (candidates.length === 0 && isValidYouTubeId(track.videoId)) {
-      const cleanId = track.videoId.trim();
-      onProgress?.(0.22, 'جاري تجهيز البث الصوتي المباشر...');
-      const ytMuxRaw = await extractInnerTubeVideoCandidates(cleanId).catch(() => []);
-      const ytMuxVerified = await preflightVerifiedCandidates(ytMuxRaw, MIN_AUDIO_BYTES);
-      for (const c of ytMuxVerified) {
-        addCandidate({
-          ...c,
-          ext: 'mp4',
-        });
-      }
-    }
-
-    // 5. Last-Resort High-Threshold SoundCloud Fallback ONLY when all YouTube exact sources failed
-    if (candidates.length === 0) {
-      onProgress?.(0.28, 'جاري البحث عن مصدر بديل مطابق...');
-      const scCandidates = await extractSoundCloudAudioCandidates(track).catch(() => []);
-      for (const c of scCandidates) {
-        addCandidate(c);
-      }
-    }
-
-    if (candidates.length === 0) {
-      throw new Error('تعذر العثور على مصدر صوت متاح للتحميل حالياً.');
-    }
-
-    onProgress?.(0.32, 'تم تجهيز مصادر الصوت الأصلية');
-
-    return {
-      streamUrl: candidates[0].url,
-      candidateUrls: candidates.map((c) => c.url),
-      candidates,
-      bitrateLabel,
-    };
-  }
-
-  /**
-   * Single-flight atomic track download supporting 'audio' (Music Only), 'video' (Video Only),
-   * or 'full' (Music + Video), plus Pause/Resume snapshots and incremental upgrades.
-   */
   async downloadTrack(
-    track: Track,
-    qualityOrOptions: AudioQualityOption | DownloadTrackOptions = 'auto',
-    onProgressUpdate?: (progress: number) => void,
-    resumeSnapshot?: DownloadPauseSnapshot | null
-  ): Promise<DownloadedTrack> {
-    const videoId = track.videoId || String((track as any).id || '').trim();
-    if (!videoId) {
-      throw new Error('Track must have a valid videoId to download.');
-    }
+  track: Track,
+  qualityOrOptions: AudioQualityOption | DownloadTrackOptions = 'auto',
+  onProgressUpdate ?: (progress: number) => void
+  ): Promise < DownloadedTrack > {
+  const videoId = track.videoId || String((track as any).id || '').trim();
+  if(!videoId) {
+    throw new Error('Track must have a valid videoId to download.');
+  }
 
     const opts: DownloadTrackOptions =
-      typeof qualityOrOptions === 'string'
-        ? { quality: qualityOrOptions, mode: 'audio', onProgressUpdate }
-        : {
-            quality: qualityOrOptions?.quality || 'auto',
-            mode: qualityOrOptions?.mode || 'audio',
-            onProgressUpdate: qualityOrOptions?.onProgressUpdate || onProgressUpdate,
-          };
-
-    this.pausedDownloads.delete(videoId);
-
-    const existingPromise = this.inFlightDownloads.get(videoId);
-    if (existingPromise) {
-      return existingPromise;
-    }
-
-    const downloadPromise = this.executeDownloadTrack(
-      track,
-      videoId,
-      opts.quality || 'auto',
-      opts.mode || 'audio',
-      opts.onProgressUpdate,
-      resumeSnapshot
-    );
-    this.inFlightDownloads.set(videoId, downloadPromise);
-    try {
-      return await downloadPromise;
-    } finally {
-      this.inFlightDownloads.delete(videoId);
-    }
-  }
-
-  /**
-   * Pauses an active download cleanly, storing its DownloadPauseState snapshot
-   * and freezing progress in activeDownloads with status 'paused'.
-   */
-  async pauseDownload(videoId: string): Promise<boolean> {
-    if (!videoId) return false;
-    const job = this.activeJobs.get(videoId);
-    if (!job) return false;
-
-    job.pauseRequested = true;
-    const pausedState: DownloadProgressState = {
-      ...job.lastProgress,
-      status: 'paused',
+  typeof qualityOrOptions === 'string'
+    ? { quality: qualityOrOptions, mode: 'audio', onProgressUpdate }
+    : {
+      quality: qualityOrOptions?.quality || 'auto',
+      mode: qualityOrOptions?.mode || 'audio',
+      onProgressUpdate: qualityOrOptions?.onProgressUpdate || onProgressUpdate,
+      overrideMetadata: qualityOrOptions?.overrideMetadata,
     };
 
-    if (job.resumable) {
-      try {
-        const savable = await job.resumable.pauseAsync();
-        const lower = savable?.url?.toLowerCase?.() || '';
-        const mediaKind: 'audio' | 'video' =
-          lower.includes('.mp4') && !savable.fileUri?.includes('.audio.') ? 'video' : 'audio';
-        job.pauseSnapshot = { mediaKind, savable };
-      } catch {
-        // Fallback: no resumeData captured yet; resumeDownload restarts cleanly
-      }
-    }
+  const storageId = opts.overrideMetadata?.storageId?.trim() || videoId;
+  const existingPromise = this.inFlightDownloads.get(storageId);
+  if(existingPromise) return existingPromise;
 
-    this.pausedDownloads.set(videoId, {
-      track: job.track,
-      quality: job.quality,
-      mode: job.mode,
-      snapshot: job.pauseSnapshot,
-      progressState: pausedState,
+  const promise = this.executeRustDownload(
+    track,
+    videoId,
+    opts.quality || 'auto',
+    opts.mode || 'audio',
+    opts.onProgressUpdate,
+    opts.overrideMetadata
+  );
+  this.inFlightDownloads.set(storageId, promise);
+  try {
+    return await promise;
+  } finally {
+    this.inFlightDownloads.delete(storageId);
+  }
+}
+
+  private async executeRustDownload(
+  track: Track,
+  videoId: string,
+  quality: AudioQualityOption,
+  mode: DownloadMediaMode,
+  onProgressUpdate ?: (progress: number) => void,
+  overrideMetadata ?: DownloadMetadataOverride
+): Promise < DownloadedTrack > {
+  const rust = getNativeMediaEngine();
+  const storageId = overrideMetadata?.storageId?.trim() || videoId;
+  const displayTitle = overrideMetadata?.title || track.title || 'Track';
+  const displayArtist = overrideMetadata?.artist || track.artist || 'Artist';
+  const displayAlbum = overrideMetadata?.album ?? track.album;
+  const displayThumb = overrideMetadata?.thumbnail || track.thumbnail || '';
+  const displayDuration = overrideMetadata?.durationMs || track.duration || 180000;
+
+  this.ensureProgressSubscription();
+  this.activeJobMeta.set(storageId, {
+    title: displayTitle,
+    artist: displayArtist,
+    thumbnail: displayThumb,
+    mode,
+    onProgress: onProgressUpdate,
+  });
+
+    const pushUiStatus = (partial: Partial<DownloadProgressState>) => {
+      this.pushThrottledTaskUi(
+        storageId,
+        {
+          title: displayTitle,
+          artist: displayArtist,
+          thumbnail: displayThumb,
+          mode,
+        },
+        partial,
+        onProgressUpdate
+      );
+    };
+
+// Keep progress cleanly at 0 during probing ("Finding best stream...")
+pushUiStatus({ status: 'probing', progress: 0 });
+
+try {
+  const existing = await this.getLocalTrack(storageId);
+  const needAudio = (mode === 'audio' || mode === 'full') && !existing?.audioLocalUri;
+  const needVideo = (mode === 'video' || mode === 'full') && !existing?.videoLocalUri;
+
+  const remoteArt =
+    overrideMetadata?.thumbnail ||
+    getUniversalStudioArtwork(track.thumbnail, displayTitle, displayArtist, videoId) ||
+    displayThumb ||
+    '';
+
+  // Preserve official 1200x1200 Spotify/Apple Music cover when provided; otherwise resolve square artwork
+  const artworkPromise = existing?.artworkLocalUri
+    ? Promise.resolve(existing.artworkLocalUri)
+    : overrideMetadata?.thumbnail
+      ? Promise.resolve(overrideMetadata.thumbnail)
+      : resolveLockScreenSquareArtworkAsync(remoteArt, displayTitle, displayArtist, videoId).catch(
+        () => remoteArt
+      );
+
+  let audioCandidates: ResolvedStreamCandidate[] = [];
+  let videoCandidates: ResolvedStreamCandidate[] = [];
+  let bitrateLabelHint = existing?.bitrateLabel || 'AAC Master';
+  let videoQualityLabelHint = existing?.videoQualityLabel;
+
+  if (needAudio) {
+    const audioProbe = await streamProbeService.probeAudioStream(track, quality);
+    audioCandidates = audioProbe.candidates;
+    bitrateLabelHint = audioProbe.bitrateLabel || 'AAC Master';
+  }
+
+  if (needVideo) {
+    const videoProbe = await streamProbeService.probeVideoStream(track);
+    videoCandidates = videoProbe.candidates;
+    videoQualityLabelHint = videoProbe.videoQualityLabel;
+  }
+
+  const resolvedArt = await Promise.race([
+    artworkPromise,
+    new Promise<string>((r) => setTimeout(() => r(remoteArt), 1800)),
+  ]);
+
+  // Seamless Single-Stream JS Fallback Adapter when native Rust bridge is unavailable
+  if (!rust) {
+    const res = await this.executeJsBackgroundDownload({
+      contentId: storageId,
+      platform: overrideMetadata?.platform || 'youtube',
+      sourceUrl: overrideMetadata?.sourceUrl || `https://www.youtube.com/watch?v=${videoId}`,
+      contentKind: overrideMetadata?.contentKind || (mode === 'audio' ? 'music_only' : 'video_with_audio'),
+      title: displayTitle || existing?.title || 'Track',
+      artist: displayArtist || existing?.artist || 'Artist',
+      album: displayAlbum || existing?.album,
+      thumbnail: resolvedArt || displayThumb || existing?.thumbnail || '',
+      durationMs: displayDuration || existing?.duration || 180000,
+      mode,
+      saveDestination: 'library',
+      bitrateLabel: bitrateLabelHint || 'AAC Master',
+      videoQualityLabel: videoQualityLabelHint,
+      matchedYoutubeId: videoId,
+      audioCandidates,
+      videoCandidates,
+      onProgressUpdate,
+      onAudio403Fallback:
+        mode === 'audio' && isValidYouTubeId(videoId)
+          ? async () => {
+            const mirrorUrl = await extractMirrorMediaStream(videoId, 'm4a').catch(() => '');
+            if (!mirrorUrl || !mirrorUrl.startsWith('http')) return [];
+            return [
+              {
+                url: mirrorUrl,
+                kind: 'direct' as const,
+                ext: 'm4a' as const,
+                qualityLabel: 'AAC Master',
+                headers: { 'User-Agent': MOBILE_SAFARI_USER_AGENT },
+              },
+            ];
+          }
+          : undefined,
+    }, pushUiStatus);
+    if (!res.savedTrack) {
+      throw new Error('تعذر حفظ المقطع محلياً.');
+    }
+    return res.savedTrack;
+  }
+
+  const request: RustDownloadRequest = {
+    videoId: storageId,
+    title: displayTitle || existing?.title || 'Track',
+    artist: displayArtist || existing?.artist || 'Artist',
+    album: displayAlbum || existing?.album,
+    thumbnailUrl: displayThumb || existing?.thumbnail || '',
+    artworkUrl: resolvedArt.startsWith('http') ? resolvedArt : remoteArt || undefined,
+    existingArtworkPath: resolvedArt.startsWith('file://') ? resolvedArt : existing?.artworkLocalUri,
+    mode,
+    quality,
+    durationHintMs: displayDuration || existing?.duration || 180000,
+    bitrateLabelHint,
+    videoQualityLabelHint,
+    audioCandidates,
+    videoCandidates,
+  };
+
+  const storedRaw = await rust.startDownload(request);
+  const savedTrack = mapRustTrackToDownloadedTrack(storedRaw);
+  if (overrideMetadata) {
+    savedTrack.sourcePlatform = overrideMetadata.platform;
+    savedTrack.sourceUrl = overrideMetadata.sourceUrl;
+    await saveDownloadedSourceMetadata({
+      videoId: storageId,
+      platform: overrideMetadata.platform,
+      sourceUrl: overrideMetadata.sourceUrl,
+      contentKind: overrideMetadata.contentKind,
+      savedToPhotos: false,
+      addedAtMs: Date.now(),
     });
+  }
+  this.cachedTracksById.set(storageId, savedTrack);
+  this.pausedTrackMeta.delete(storageId);
 
-    useDownloadStore.setState((s) => ({
-      activeDownloads: {
-        ...s.activeDownloads,
-        [videoId]: pausedState,
-      },
-    }));
-    return true;
+  const currentUid = auth.currentUser?.uid;
+  if (currentUid && isValidYouTubeId(storageId)) {
+    addFirebaseDownloadedCatalogItem(currentUid, {
+      ...savedTrack,
+      thumbnail: displayThumb || savedTrack.thumbnail,
+    }).catch(() => { });
   }
 
-  /**
-   * Resumes a paused download from saved DownloadPauseState (or restarts cleanly).
-   */
-  async resumeDownload(videoId: string): Promise<DownloadedTrack | null> {
-    if (!videoId) return null;
-    const paused = this.pausedDownloads.get(videoId);
-    if (!paused) return null;
-    this.pausedDownloads.delete(videoId);
-    return this.downloadTrack(
-      paused.track,
-      { mode: paused.mode, quality: paused.quality },
-      undefined,
-      paused.snapshot
-    );
-  }
+  await useDownloadStore.getState().loadManifest();
 
-  /**
-   * Cancels an active or paused download and cleans temporary partial files.
-   */
-  async cancelDownload(videoId: string): Promise<void> {
-    if (!videoId) return;
-    const cleanId = videoId.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const job = this.activeJobs.get(videoId);
-    if (job) {
-      job.cancelRequested = true;
-      if (job.resumable) {
-        await job.resumable.pauseAsync().catch(() => {});
-      }
-    }
-    this.pausedDownloads.delete(videoId);
-    this.activeJobs.delete(videoId);
-
+  setTimeout(() => {
     useDownloadStore.setState((s) => {
       const copy = { ...s.activeDownloads };
-      delete copy[videoId];
+      delete copy[storageId];
       return { activeDownloads: copy };
     });
+    this.clearActiveTaskUi(storageId);
+  }, 900);
 
-    await FileSystem.deleteAsync(`${TRACKS_DIR}${cleanId}.audio.part`, { idempotent: true }).catch(() => {});
-    await FileSystem.deleteAsync(`${TRACKS_DIR}${cleanId}.video.part`, { idempotent: true }).catch(() => {});
+  return savedTrack;
+} catch (error: any) {
+  const msg = String(error?.message || error || '');
+  if (error?.isPaused || msg.toLowerCase().includes('paused')) {
+    this.pausedTrackMeta.set(storageId, { track, quality, mode });
+    pushUiStatus({ status: 'paused' });
+    throw Object.assign(new Error(PAUSE_SENTINEL), { isPaused: true });
+  }
+  if (error?.isCancelled || msg.toLowerCase().includes('cancelled')) {
+    useDownloadStore.setState((s) => {
+      const copy = { ...s.activeDownloads };
+      delete copy[storageId];
+      return { activeDownloads: copy };
+    });
+    this.clearActiveTaskUi(storageId);
+    throw Object.assign(new Error(CANCEL_SENTINEL), { isCancelled: true });
   }
 
-  private async executeDownloadTrack(
-    track: Track,
-    videoId: string,
-    quality: AudioQualityOption,
-    mode: DownloadMediaMode,
-    onProgressUpdate?: (progress: number) => void,
-    resumeSnapshot?: DownloadPauseSnapshot | null
-  ): Promise<DownloadedTrack> {
-    await this.ensureDirectories();
-
-    const enrichState = (progressState: DownloadProgressState): DownloadProgressState => ({
-      ...progressState,
-      title: progressState.title || track.title,
-      artist: progressState.artist || track.artist,
-      thumbnail: progressState.thumbnail || track.thumbnail || '',
+  pushUiStatus({ status: 'error', progress: 0, error: msg || 'Download failed' });
+  setTimeout(() => {
+    useDownloadStore.setState((s) => {
+      if (s.activeDownloads[storageId]?.status !== 'error') return s;
+      const copy = { ...s.activeDownloads };
+      delete copy[storageId];
+      return { activeDownloads: copy };
     });
+    if (useDownloadStore.getState().activeDownloads[storageId]?.status !== 'error') return;
+    this.clearActiveTaskUi(storageId);
+  }, 2500);
+  throw error;
+} finally {
+  this.activeJobMeta.delete(storageId);
+}
+  }
 
-    const job: DownloadJobController = {
-      videoId,
-      track,
-      quality,
-      mode,
-      resumable: null,
-      pauseRequested: false,
-      cancelRequested: false,
-      pauseSnapshot: null,
-      lastProgress: enrichState({
-        videoId,
-        progress: 0.04,
-        totalBytes: 0,
-        writtenBytes: 0,
-        downloadingMode: mode,
-        status: 'probing',
-      }),
-    };
-    this.activeJobs.set(videoId, job);
+  /**
+   * JS Background Download Adapter (`URLSessionConfiguration.background` via expo-file-system):
+   * Automatically activates when the native Rust bridge isn't compiled into the running binary
+   * (Expo Go, dev builds, or older `.ipa` binaries receiving OTA updates).
+   * - Saves files strictly under sanitized IDs (never raw titles with `/` or non-ASCII)
+   * - Locks file extension from actual server `Content-Type` (`audio/mp4` -> `.m4a`, `audio/mpeg` -> `.mp3`)
+   * - Auto-refreshes expired signed CDN URLs (`403` / `410`) via `onUrlExpired`
+   */
+  private async executeJsBackgroundDownload(
+  payload: ResolvedMediaDownloadRequest,
+  pushUiStatus: (partial: Partial<DownloadProgressState>) => void
+  ): Promise < { savedTrack: DownloadedTrack | null; savedToPhotos: boolean } > {
+  const contentId = payload.contentId.trim();
+  await ensureJsFallbackDirs();
 
-    const updateStoreProgress = (progressState: DownloadProgressState) => {
-      if (job.cancelRequested || job.pauseRequested) return;
-      const enriched = enrichState(progressState);
-      job.lastProgress = enriched;
-      useDownloadStore.setState((s) => ({
-        activeDownloads: {
-          ...s.activeDownloads,
-          [videoId]: enriched,
-        },
-      }));
-      onProgressUpdate?.(enriched.progress);
-    };
+    const existing = await this.getLocalTrack(contentId);
+  const needAudio = (payload.mode === 'audio' || payload.mode === 'full') && !existing?.audioLocalUri;
+  const needVideo = (payload.mode === 'video' || payload.mode === 'full') && !existing?.videoLocalUri;
 
-    const assertNotInterrupted = () => {
-      if (job.cancelRequested) throw new Error(CANCEL_SENTINEL);
-      if (job.pauseRequested) throw new Error(PAUSE_SENTINEL);
-    };
+  // Fetch cover artwork locally in parallel using sanitized ID filename
+  const artTargetPath = buildJsFallbackArtworkPath(contentId);
+  const artworkPromise = existing?.artworkLocalUri
+    ? Promise.resolve(existing.artworkLocalUri)
+    : payload.thumbnail?.startsWith('http')
+      ? FileSystem.downloadAsync(payload.thumbnail, artTargetPath)
+        .then((res) => (res.status < 400 ? res.uri : ''))
+        .catch(() => '')
+      : Promise.resolve('');
 
-    updateStoreProgress(job.lastProgress);
+  const tryDownloadCandidateList = async (
+    candidates: ResolvedStreamCandidate[],
+    mediaKind: 'audio' | 'video',
+    progressStart: number,
+    progressEnd: number,
+    seenUrls: Set<string>
+  ) => {
+    let lastErr: BackgroundDownloadError | null = null;
+    let sawExpired = false;
 
-    try {
-      const cleanId = videoId.replace(/[^a-zA-Z0-9_-]/g, '_');
-      const existing = await this.getLocalTrack(videoId);
-      assertNotInterrupted();
+    for (const cand of candidates) {
+      if (!cand?.url || cand.kind === 'hls_m4a' || cand.kind === 'hls_mp3') continue;
+      if (seenUrls.has(cand.url)) continue;
+      seenUrls.add(cand.url);
 
-      const needAudio = (mode === 'audio' || mode === 'full') && !existing?.audioLocalUri;
-      const needVideo = (mode === 'video' || mode === 'full') && !existing?.videoLocalUri;
-
-      const existingArtInfo = existing?.artworkLocalUri
-        ? await FileSystem.getInfoAsync(existing.artworkLocalUri).catch(() => ({ exists: false } as any))
-        : null;
-      const hasCrispExistingArt = Boolean(
-        existingArtInfo?.exists && ((existingArtInfo as any).size || 0) >= 15 * 1024
-      );
-      const artPromise = hasCrispExistingArt
-        ? Promise.resolve(existing!.artworkLocalUri)
-        : persistLocalHqArtwork(track, cleanId);
-
-      let audioLocalUri = existing?.audioLocalUri || '';
-      let audioSizeBytes = existing?.audioFileSizeBytes || 0;
-      let bitrateLabel = existing?.bitrateLabel || 'AAC Master';
-
-      let videoLocalUri = existing?.videoLocalUri;
-      let videoSizeBytes = existing?.videoFileSizeBytes || 0;
-      let videoQualityLabel = existing?.videoQualityLabel;
-
-      const bothToFetch = needAudio && needVideo;
-
-      // Upgrade case 1: Audio-Only already saved as `_aud.mp4` -> 0ms promote to Full `.mp4`!
-      if (
-        !needAudio &&
-        needVideo &&
-        audioLocalUri.endsWith('_aud.mp4')
-      ) {
-        const promotedVideoUri = `${TRACKS_DIR}${cleanId}.mp4`;
-        await FileSystem.deleteAsync(promotedVideoUri, { idempotent: true }).catch(() => {});
-        await FileSystem.moveAsync({ from: audioLocalUri, to: promotedVideoUri });
-        const promotedInfo = await verifyMediaFileIntegrity(promotedVideoUri, MIN_VIDEO_BYTES);
-        audioLocalUri = promotedVideoUri;
-        videoLocalUri = promotedVideoUri;
-        audioSizeBytes = 0;
-        videoSizeBytes = promotedInfo.size || existing?.fileSizeBytes || 0;
-        videoQualityLabel = videoQualityLabel || '360p MP4';
-      } else if (bothToFetch) {
-        // Fresh Full (Music + Video) download
-        const audioProbe = await this.probeAudioStream(track, quality, (ratio) => {
-          updateStoreProgress({
-            videoId,
-            progress: Math.min(0.18, Math.max(0.05, ratio * 0.55)),
-            totalBytes: 0,
-            writtenBytes: 0,
-            downloadingMode: mode,
-            status: 'probing',
-          });
+      const expectedExt: 'm4a' | 'mp3' | 'mp4' =
+        mediaKind === 'video' ? 'mp4' : cand.ext === 'mp3' ? 'mp3' : cand.ext === 'mp4' ? 'mp4' : 'm4a';
+      const destUri = buildJsFallbackMediaPath(contentId, expectedExt, mediaKind);
+      // Only switch UI from "Finding best stream..." to smooth 0%->100% progress
+      // once actual bytes begin flowing from a valid stream!
+      const onProg = (ratio: number, written: number, total: number) => {
+        if (written <= 0) return;
+        const scaled = progressStart + ratio * (progressEnd - progressStart);
+        pushUiStatus({
+          status: 'downloading',
+          progress: Math.min(0.96, scaled),
+          writtenBytes: written,
+          totalBytes: total,
         });
-        assertNotInterrupted();
-        bitrateLabel = audioProbe.bitrateLabel;
-
-        const firstAudioExt = audioProbe.candidates[0]?.ext;
-        if (firstAudioExt === 'mp4') {
-          const videoProbe = await this.probeVideoStream(track, (ratio) => {
-            updateStoreProgress({
-              videoId,
-              progress: Math.min(0.30, 0.18 + ratio * 0.12),
-              totalBytes: 0,
-              writtenBytes: 0,
-              downloadingMode: mode,
-              status: 'probing',
-            });
-          });
-          assertNotInterrupted();
-          const mergedCandidates =
-            videoProbe.candidates.length > 0 ? videoProbe.candidates : audioProbe.candidates;
-          videoQualityLabel = videoProbe.videoQualityLabel || mergedCandidates[0]?.qualityLabel || '360p MP4';
-
-          const fullRes = await downloadCandidatesToLocalFile({
-            candidates: mergedCandidates,
-            cleanId,
-            mediaKind: 'video',
-            progressStart: 0.32,
-            progressEnd: 0.96,
-            job,
-            resumeSnapshot: resumeSnapshot?.mediaKind === 'video' ? resumeSnapshot : null,
-            onProgress: (ratio, written, total) => {
-              updateStoreProgress({
-                videoId,
-                progress: ratio,
-                totalBytes: total,
-                writtenBytes: written,
-                downloadingMode: mode,
-                status: 'downloading',
-              });
-            },
-          });
-          videoLocalUri = fullRes.localUri;
-          audioLocalUri = fullRes.localUri;
-          videoSizeBytes = fullRes.size;
-          audioSizeBytes = 0;
-          if (fullRes.qualityLabel) videoQualityLabel = fullRes.qualityLabel;
-        } else {
-          // Distinct compact audio (.m4a/.mp3) + video (.mp4)
-          const audioRes = await downloadCandidatesToLocalFile({
-            candidates: audioProbe.candidates,
-            cleanId,
-            mediaKind: 'audio',
-            progressStart: 0.20,
-            progressEnd: 0.48,
-            job,
-            resumeSnapshot: resumeSnapshot?.mediaKind === 'audio' ? resumeSnapshot : null,
-            onProgress: (ratio, written, total) => {
-              updateStoreProgress({
-                videoId,
-                progress: ratio,
-                totalBytes: total,
-                writtenBytes: written,
-                downloadingMode: mode,
-                status: 'downloading',
-              });
-            },
-          });
-          audioLocalUri = audioRes.localUri;
-          audioSizeBytes = audioRes.size;
-
-          assertNotInterrupted();
-          const videoProbe = await this.probeVideoStream(track, (ratio) => {
-            updateStoreProgress({
-              videoId,
-              progress: Math.min(0.62, 0.50 + ratio * 0.12),
-              totalBytes: 0,
-              writtenBytes: 0,
-              downloadingMode: mode,
-              status: 'probing',
-            });
-          });
-          assertNotInterrupted();
-          videoQualityLabel = videoProbe.videoQualityLabel;
-
-          const videoRes = await downloadCandidatesToLocalFile({
-            candidates: videoProbe.candidates,
-            cleanId,
-            mediaKind: 'video',
-            progressStart: 0.64,
-            progressEnd: 0.96,
-            job,
-            resumeSnapshot: resumeSnapshot?.mediaKind === 'video' ? resumeSnapshot : null,
-            onProgress: (ratio, written, total) => {
-              updateStoreProgress({
-                videoId,
-                progress: ratio,
-                totalBytes: total,
-                writtenBytes: written,
-                downloadingMode: mode,
-                status: 'downloading',
-              });
-            },
-          });
-          videoLocalUri = videoRes.localUri;
-          videoSizeBytes = videoRes.size;
-          if (videoRes.qualityLabel) videoQualityLabel = videoRes.qualityLabel;
-        }
-      } else {
-        if (needAudio) {
-          const audioProbe = await this.probeAudioStream(track, quality, (ratio) => {
-            updateStoreProgress({
-              videoId,
-              progress: Math.min(0.30, Math.max(0.05, ratio)),
-              totalBytes: 0,
-              writtenBytes: 0,
-              downloadingMode: mode,
-              status: 'probing',
-            });
-          });
-          assertNotInterrupted();
-          bitrateLabel = audioProbe.bitrateLabel;
-
-          if (videoLocalUri && audioProbe.candidates[0]?.ext === 'mp4') {
-            audioLocalUri = videoLocalUri;
-            audioSizeBytes = 0;
-          } else {
-            const audioRes = await downloadCandidatesToLocalFile({
-              candidates: audioProbe.candidates,
-              cleanId,
-              mediaKind: 'audio',
-              progressStart: 0.32,
-              progressEnd: 0.96,
-              job,
-              resumeSnapshot: resumeSnapshot?.mediaKind === 'audio' ? resumeSnapshot : null,
-              onProgress: (ratio, written, total) => {
-                updateStoreProgress({
-                  videoId,
-                  progress: ratio,
-                  totalBytes: total,
-                  writtenBytes: written,
-                  downloadingMode: mode,
-                  status: 'downloading',
-                });
-              },
-            });
-            audioLocalUri = audioRes.localUri;
-            audioSizeBytes = audioRes.size;
-          }
-        }
-
-        if (needVideo) {
-          assertNotInterrupted();
-          const videoProbe = await this.probeVideoStream(track, (ratio) => {
-            updateStoreProgress({
-              videoId,
-              progress: Math.min(0.30, Math.max(0.06, ratio)),
-              totalBytes: 0,
-              writtenBytes: 0,
-              downloadingMode: mode,
-              status: 'probing',
-            });
-          });
-          assertNotInterrupted();
-          videoQualityLabel = videoProbe.videoQualityLabel;
-
-          const videoRes = await downloadCandidatesToLocalFile({
-            candidates: videoProbe.candidates,
-            cleanId,
-            mediaKind: 'video',
-            progressStart: 0.32,
-            progressEnd: 0.96,
-            job,
-            resumeSnapshot: resumeSnapshot?.mediaKind === 'video' ? resumeSnapshot : null,
-            onProgress: (ratio, written, total) => {
-              updateStoreProgress({
-                videoId,
-                progress: ratio,
-                totalBytes: total,
-                writtenBytes: written,
-                downloadingMode: mode,
-                status: 'downloading',
-              });
-            },
-          });
-          videoLocalUri = videoRes.localUri;
-          videoSizeBytes = videoRes.size;
-          if (videoRes.qualityLabel) videoQualityLabel = videoRes.qualityLabel;
-        }
-      }
-
-      const verifiedArtworkUri = await Promise.race([
-        artPromise,
-        new Promise<string>((r) => setTimeout(() => r(''), 2200)),
-      ]);
-
-      const resolvedMode: DownloadMediaMode =
-        audioLocalUri && videoLocalUri ? 'full' : videoLocalUri ? 'video' : 'audio';
-      const isSharedFile = Boolean(audioLocalUri && videoLocalUri && audioLocalUri === videoLocalUri);
-      const combinedSizeBytes = isSharedFile
-        ? videoSizeBytes
-        : (audioLocalUri ? audioSizeBytes : 0) + (videoLocalUri ? videoSizeBytes : 0);
-
-      if (combinedSizeBytes < MIN_AUDIO_BYTES) {
-        throw new Error('تعذر حفظ الملف بشكل سليم على ذاكرة الهاتف.');
-      }
-
-      const sizeMB = `${(combinedSizeBytes / (1024 * 1024)).toFixed(1)} MB`;
-      const newDownloadedTrack: DownloadedTrack = {
-        videoId,
-        title: track.title || existing?.title || 'Track',
-        artist: track.artist || existing?.artist || 'Artist',
-        album: track.album || existing?.album,
-        thumbnail: track.thumbnail || existing?.thumbnail || '',
-        artworkLocalUri: verifiedArtworkUri || existing?.artworkLocalUri || '',
-        audioLocalUri,
-        videoLocalUri,
-        mediaType: resolvedMode,
-        duration: track.duration || existing?.duration || 180000,
-        quality,
-        bitrateLabel,
-        videoQualityLabel,
-        audioFileSizeBytes: audioSizeBytes,
-        videoFileSizeBytes: videoSizeBytes,
-        fileSizeBytes: combinedSizeBytes,
-        fileSizeMB: sizeMB,
-        downloadedAt: Date.now(),
       };
 
-      const currentList = await this.getDownloadedTracks();
-      const updatedList = [
-        newDownloadedTrack,
-        ...currentList.filter((t) => t.videoId !== videoId),
-      ];
-      await this.saveManifest(updatedList);
-
-      // Sync lightweight track metadata (no media file) to user's Firestore catalog
-      const currentUid = auth.currentUser?.uid;
-      if (currentUid) {
-        addFirebaseDownloadedCatalogItem(currentUid, {
-          ...newDownloadedTrack,
-          thumbnail: track.thumbnail || newDownloadedTrack.thumbnail,
-        }).catch(() => {});
-      }
-
-      updateStoreProgress({
-        videoId,
-        progress: 1.0,
-        totalBytes: combinedSizeBytes,
-        writtenBytes: combinedSizeBytes,
-        downloadingMode: resolvedMode,
-        status: 'completed',
-      });
-
-      await useDownloadStore.getState().loadManifest();
-      await inspectOfflineStorage();
-
-      setTimeout(() => {
-        useDownloadStore.setState((s) => {
-          const copy = { ...s.activeDownloads };
-          delete copy[videoId];
-          return { activeDownloads: copy };
-        });
-      }, 1200);
-
-      return newDownloadedTrack;
-    } catch (error: any) {
-      if (job.cancelRequested || error?.message === CANCEL_SENTINEL) {
-        useDownloadStore.setState((s) => {
-          const copy = { ...s.activeDownloads };
-          delete copy[videoId];
-          return { activeDownloads: copy };
-        });
-        throw Object.assign(new Error(CANCEL_SENTINEL), { isCancelled: true });
-      }
-      if (job.pauseRequested || error?.message === PAUSE_SENTINEL) {
-        const pausedState: DownloadProgressState = {
-          ...job.lastProgress,
-          status: 'paused',
+      // Single continuous stream transfer via FileSystem.createDownloadResumable (NO 512KB Range slicing!)
+      try {
+        return {
+          result: await downloadFileWithBackgroundSession({
+            taskId: contentId,
+            url: cand.url,
+            headers: cand.headers,
+            destUri,
+            expectedExt,
+            mediaKind,
+            minBytes: mediaKind === 'video' ? 40 * 1024 : 24 * 1024,
+            onProgress: onProg,
+          }),
+          lastErr: null,
+          sawExpired: false,
         };
-        if (!this.pausedDownloads.has(videoId)) {
-          this.pausedDownloads.set(videoId, {
-            track,
-            quality,
-            mode,
-            snapshot: job.pauseSnapshot,
-            progressState: pausedState,
-          });
+      } catch (err: any) {
+        const bgErr = err as BackgroundDownloadError;
+        if (bgErr?.isPaused || bgErr?.isCancelled) {
+          throw bgErr;
         }
-        useDownloadStore.setState((s) => ({
-          activeDownloads: {
-            ...s.activeDownloads,
-            [videoId]: pausedState,
-          },
-        }));
-        throw Object.assign(new Error(PAUSE_SENTINEL), { isPaused: true });
+        lastErr = bgErr;
+        if (bgErr?.isExpiredUrl) {
+          sawExpired = true;
+        }
       }
-      updateStoreProgress({
-        videoId,
-        progress: 0,
-        totalBytes: 0,
-        writtenBytes: 0,
-        downloadingMode: mode,
-        status: 'error',
-        error: error?.message || 'Download failed',
-      });
-      setTimeout(() => {
-        useDownloadStore.setState((s) => {
-          if (s.activeDownloads[videoId]?.status !== 'error') return s;
-          const copy = { ...s.activeDownloads };
-          delete copy[videoId];
-          return { activeDownloads: copy };
-        });
-      }, 2500);
-      throw error;
-    } finally {
-      this.activeJobs.delete(videoId);
     }
+
+    return { result: null, lastErr, sawExpired };
+  };
+
+  const runCandidatesWithRefresh = async (
+    initialCandidates: ResolvedStreamCandidate[],
+    mediaKind: 'audio' | 'video',
+    progressStart: number,
+    progressEnd: number
+  ) => {
+    const seenUrls = new Set<string>();
+    let lastErr: BackgroundDownloadError | null = null;
+
+    // Pass 1: Proven single-stream candidates
+    const initialTry = await tryDownloadCandidateList(
+      initialCandidates,
+      mediaKind,
+      progressStart,
+      progressEnd,
+      seenUrls
+    );
+    if (initialTry.result) return initialTry.result;
+    lastErr = initialTry.lastErr;
+
+    // Video Expired URL Refresh
+    if (mediaKind === 'video' && initialTry.sawExpired && payload.onUrlExpired) {
+      pushUiStatus({ status: 'probing', progress: 0 });
+      const fresh = await payload.onUrlExpired().catch(() => null);
+      if (fresh?.videoCandidates?.length) {
+        const retryVid = await tryDownloadCandidateList(
+          fresh.videoCandidates,
+          'video',
+          progressStart,
+          progressEnd,
+          seenUrls
+        );
+        if (retryVid.result) return retryVid.result;
+        lastErr = retryVid.lastErr || lastErr;
+      }
+    }
+
+    // Clean Audio Fallback on 403 (single-stream Mirror M4A / SoundCloud, 3000ms cap, zero progress glitch)
+    if (mediaKind === 'audio' && payload.onAudio403Fallback) {
+      pushUiStatus({ status: 'probing', progress: 0 });
+      const fallbackCands = await payload.onAudio403Fallback().catch(() => []);
+      const fbTry = await tryDownloadCandidateList(
+        fallbackCands,
+        'audio',
+        progressStart,
+        progressEnd,
+        seenUrls
+      );
+      if (fbTry.result) return fbTry.result;
+      if (fbTry.lastErr) lastErr = fbTry.lastErr;
+    }
+
+    throw lastErr || new Error(mediaKind === 'video' ? 'تعذر تحميل ملف الفيديو.' : 'تعذر تحميل الملف الصوتي.');
+  };
+
+  let audioLocalUri = existing?.audioLocalUri || '';
+  let videoLocalUri = existing?.videoLocalUri;
+  let audioSizeBytes = existing?.audioFileSizeBytes || 0;
+  let videoSizeBytes = existing?.videoFileSizeBytes || 0;
+  let resolvedAudioExt: 'm4a' | 'mp3' | 'mp4' = 'm4a';
+
+  if(needAudio) {
+    const audioCands = payload.audioCandidates || [];
+    if (audioCands.length === 0) {
+      throw new Error('لا يوجد مصدر صوت خام متاح للتحميل.');
+    }
+    const res = await runCandidatesWithRefresh(
+      audioCands,
+      'audio',
+      0.06,
+      needVideo ? 0.48 : 0.92
+    );
+    audioLocalUri = res.uri;
+    audioSizeBytes = res.sizeBytes;
+    resolvedAudioExt = res.resolvedExt;
+  }
+
+    if(needVideo) {
+    const videoCands = payload.videoCandidates || [];
+    if (videoCands.length === 0) {
+      throw new Error('لا يوجد مصدر فيديو متاح للتحميل.');
+    }
+    const res = await runCandidatesWithRefresh(
+      videoCands,
+      'video',
+      needAudio ? 0.50 : 0.08,
+      0.92
+    );
+    videoLocalUri = res.uri;
+    videoSizeBytes = res.sizeBytes;
+  }
+
+    const artworkLocalUri = await Promise.race([
+    artworkPromise,
+    new Promise<string>((r) => setTimeout(() => r(''), 2500)),
+  ]);
+
+  let savedToPhotos = false;
+  if(payload.saveDestination === 'both' && videoLocalUri) {
+  try {
+    await saveLocalVideoToPhotos(videoLocalUri);
+    savedToPhotos = true;
+  } catch {
+    // Non-fatal: still persisted inside A7 Library
+  }
+}
+
+const totalBytes = audioSizeBytes + videoSizeBytes;
+const resolvedMode: DownloadMediaMode =
+  audioLocalUri && videoLocalUri ? 'full' : videoLocalUri ? 'video' : 'audio';
+
+const cleanBitrateLabel =
+  resolvedAudioExt === 'm4a'
+    ? payload.bitrateLabel && !/mp3/i.test(payload.bitrateLabel)
+      ? payload.bitrateLabel
+      : 'Raw M4A (AAC)'
+    : resolvedAudioExt === 'mp3'
+      ? 'Raw MP3'
+      : payload.bitrateLabel || 'Raw Audio';
+
+const savedTrack: DownloadedTrack = {
+  videoId: contentId,
+  title: payload.title || existing?.title || 'Media',
+  artist: payload.artist || existing?.artist || 'Creator',
+  album: payload.album || existing?.album,
+  thumbnail: payload.thumbnail || existing?.thumbnail || '',
+  artworkLocalUri: artworkLocalUri || existing?.artworkLocalUri || '',
+  audioLocalUri,
+  videoLocalUri,
+  mediaType: resolvedMode,
+  sourcePlatform: payload.platform,
+  sourceUrl: payload.sourceUrl,
+  duration: Math.max(1000, payload.durationMs || existing?.duration || 180000),
+  quality: 'high',
+  bitrateLabel: cleanBitrateLabel,
+  videoQualityLabel: payload.videoQualityLabel || existing?.videoQualityLabel,
+  audioFileSizeBytes: audioSizeBytes,
+  videoFileSizeBytes: videoSizeBytes,
+  fileSizeBytes: totalBytes,
+  fileSizeMB: `${(totalBytes / (1024 * 1024)).toFixed(1)} MB`,
+  downloadedAt: Date.now(),
+  codec: resolvedAudioExt === 'mp3' ? 'mp3' : 'aac',
+};
+
+await upsertJsFallbackTrack(savedTrack);
+await saveDownloadedSourceMetadata({
+  videoId: contentId,
+  platform: payload.platform,
+  sourceUrl: payload.sourceUrl,
+  contentKind: payload.contentKind,
+  savedToPhotos,
+  addedAtMs: Date.now(),
+});
+
+this.cachedTracksById.set(contentId, savedTrack);
+this.pausedResolvedMeta.delete(contentId);
+await useDownloadStore.getState().loadManifest();
+
+pushUiStatus({ status: 'completed', progress: 1 });
+setTimeout(() => {
+  useDownloadStore.setState((s) => {
+    const copy = { ...s.activeDownloads };
+    delete copy[contentId];
+    return { activeDownloads: copy };
+  });
+  this.clearActiveTaskUi(contentId);
+}, 900);
+
+return { savedTrack, savedToPhotos };
+  }
+
+  /**
+   * Downloads pre-resolved universal link media (YouTube, TikTok, Spotify, Apple Music, Instagram, Facebook, X, Pinterest)
+   * via unified DownloadAdapter:
+   * - Uses native Rust `a7-media-core` when compiled into the binary
+   * - Seamlessly falls back to iOS `URLSessionConfiguration.background` (`expo-file-system`) when absent
+   * - Supports direct iPhone Photos (Camera Roll), iOS Files app (`expo-sharing`), & expired URL (`403`/`410`) auto-refresh
+   */
+  async downloadResolvedMedia(
+  payload: ResolvedMediaDownloadRequest
+): Promise < { savedTrack: DownloadedTrack | null; savedToPhotos: boolean; exportedToFiles?: boolean } > {
+  const contentId = payload.contentId.trim();
+  if(!contentId) {
+    throw new Error('معرّف المحتوى غير صالح.');
+  }
+
+    // PROVEN UNIFIED HANDOFF:
+    // Route Spotify / Apple Music / YT Music audio directly through the EXACT same `downloadTrack`
+    // pipeline that downloads native YouTube tracks (`AAC Master`), while saving under the official
+    // Spotify/Apple Music storageId, title, artist, album, and 1200x1200 cover art!
+    if(
+    payload.mode === 'audio' &&
+      payload.saveDestination === 'library' &&
+      payload.matchedYoutubeId &&
+      isValidYouTubeId(payload.matchedYoutubeId)
+    ) {
+  const handoffTrack: Track = {
+    videoId: payload.matchedYoutubeId,
+    title: payload.title,
+    artist: payload.artist,
+    album: payload.album,
+    thumbnail: payload.thumbnail,
+    duration: payload.durationMs || 180000,
+  };
+  const savedTrack = await this.downloadTrack(handoffTrack, {
+    mode: 'audio',
+    quality: 'auto',
+    onProgressUpdate: payload.onProgressUpdate,
+    overrideMetadata: {
+      storageId: contentId,
+      title: payload.title,
+      artist: payload.artist,
+      album: payload.album,
+      thumbnail: payload.thumbnail,
+      durationMs: payload.durationMs,
+      platform: payload.platform,
+      sourceUrl: payload.sourceUrl,
+      contentKind: payload.contentKind,
+    },
+  });
+  return { savedTrack, savedToPhotos: false };
+}
+
+    const pushUiStatus = (partial: Partial<DownloadProgressState>) => {
+      this.pushThrottledTaskUi(
+        contentId,
+        {
+          title: payload.title,
+          artist: payload.artist,
+          thumbnail: payload.thumbnail || '',
+          mode: payload.mode,
+        },
+        partial,
+        payload.onProgressUpdate
+      );
+    };
+
+// Case 1: Save directly to iPhone Photos ONLY (uses URLSessionConfiguration.background — zero Library clutter)
+if (payload.saveDestination === 'photos' && payload.mode === 'video') {
+  const videoCandidates = payload.videoCandidates || [];
+  if (videoCandidates.length === 0) {
+    throw new Error('لا يوجد رابط فيديو متاح للحفظ في الصور.');
+  }
+
+  pushUiStatus({ status: 'downloading', progress: 0.06 });
+  const safeName = sanitizeDiskFileId(contentId);
+  const tempUri = `${FileSystem.cacheDirectory}a7_photos_${safeName}_${Date.now()}.mp4`;
+
+  let lastErr: any = null;
+  let downloadedUri: string | null = null;
+
+  try {
+    let activeCandidates = [...videoCandidates];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let sawExpired = false;
+      for (const cand of activeCandidates) {
+        try {
+          const out = await downloadFileWithBackgroundSession({
+            taskId: contentId,
+            url: cand.url,
+            headers: cand.headers,
+            destUri: tempUri,
+            expectedExt: 'mp4',
+            mediaKind: 'video',
+            minBytes: 40 * 1024,
+            onProgress: (ratio, written, total) => {
+              pushUiStatus({
+                status: 'downloading',
+                progress: Math.min(0.92, ratio * 0.92),
+                writtenBytes: written,
+                totalBytes: total,
+              });
+            },
+          });
+          downloadedUri = out.uri;
+          break;
+        } catch (err: any) {
+          lastErr = err;
+          if (err?.isExpiredUrl) sawExpired = true;
+        }
+      }
+      if (downloadedUri) break;
+      if (sawExpired && attempt === 0 && payload.onUrlExpired) {
+        const fresh = await payload.onUrlExpired().catch(() => null);
+        if (fresh?.videoCandidates?.length) {
+          activeCandidates = fresh.videoCandidates;
+          continue;
+        }
+      }
+      break;
+    }
+
+    if (!downloadedUri) {
+      throw lastErr || new Error('تعذر تحميل ملف الفيديو من المصدر.');
+    }
+
+    pushUiStatus({ status: 'downloading', progress: 0.96 });
+    await saveLocalVideoToPhotos(downloadedUri);
+    pushUiStatus({ status: 'completed', progress: 1 });
+
+    setTimeout(() => {
+      useDownloadStore.setState((s) => {
+        const copy = { ...s.activeDownloads };
+        delete copy[contentId];
+        return { activeDownloads: copy };
+      });
+      this.clearActiveTaskUi(contentId);
+    }, 900);
+
+    return { savedTrack: null, savedToPhotos: true };
+  } catch (error: any) {
+    const msg = String(error?.message || error || 'فشل الحفظ في الصور');
+    pushUiStatus({ status: 'error', progress: 0, error: msg });
+    setTimeout(() => {
+      useDownloadStore.setState((s) => {
+        if (s.activeDownloads[contentId]?.status !== 'error') return s;
+        const copy = { ...s.activeDownloads };
+        delete copy[contentId];
+        return { activeDownloads: copy };
+      });
+      if (useDownloadStore.getState().activeDownloads[contentId]?.status !== 'error') return;
+      this.clearActiveTaskUi(contentId);
+    }, 2500);
+    throw error;
+  } finally {
+    await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => { });
+    if (downloadedUri && downloadedUri !== tempUri) {
+      await FileSystem.deleteAsync(downloadedUri, { idempotent: true }).catch(() => { });
+    }
+  }
+}
+
+// Case 1B: Save directly to iOS Files app / Share Sheet (video OR raw audio — zero Library clutter)
+if (payload.saveDestination === 'files') {
+  const isVideoExport = payload.mode === 'video';
+  let activeCandidates: ResolvedStreamCandidate[] = isVideoExport
+    ? [...(payload.videoCandidates || [])]
+    : [...(payload.audioCandidates || [])];
+
+  if (
+    !isVideoExport &&
+    payload.matchedYoutubeId &&
+    isValidYouTubeId(payload.matchedYoutubeId)
+  ) {
+    pushUiStatus({ status: 'probing', progress: 0 });
+    const freshProbe = await streamProbeService
+      .probeAudioStream(
+        {
+          videoId: payload.matchedYoutubeId,
+          title: payload.title,
+          artist: payload.artist,
+          album: payload.album,
+          thumbnail: payload.thumbnail,
+          duration: payload.durationMs || 180000,
+        },
+        'high'
+      )
+      .catch(() => null);
+    if (freshProbe?.candidates?.length) {
+      activeCandidates = [...freshProbe.candidates, ...activeCandidates];
+    }
+  }
+
+  if (activeCandidates.length === 0) {
+    throw new Error(
+      isVideoExport
+        ? 'لا يوجد رابط فيديو متاح للحفظ في الملفات.'
+        : 'لا يوجد مسار صوتي متاح للحفظ في الملفات.'
+    );
+  }
+
+  pushUiStatus({ status: 'downloading', progress: 0.05 });
+  const safeName = sanitizeDiskFileId(contentId);
+  const expectedExt: 'mp4' | 'm4a' = isVideoExport ? 'mp4' : 'm4a';
+  const tempUri = `${FileSystem.cacheDirectory}a7_files_${safeName}_${Date.now()}.${expectedExt}`;
+
+  let lastErr: any = null;
+  let downloadedUri: string | null = null;
+  let resolvedExt: 'm4a' | 'mp3' | 'mp4' = expectedExt;
+
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let sawExpired = false;
+      for (const cand of activeCandidates) {
+        try {
+          const out = await downloadFileWithBackgroundSession({
+            taskId: contentId,
+            url: cand.url,
+            headers: cand.headers,
+            destUri: tempUri,
+            expectedExt,
+            mediaKind: isVideoExport ? 'video' : 'audio',
+            minBytes: isVideoExport ? 40 * 1024 : 24 * 1024,
+            onProgress: (ratio, written, total) => {
+              pushUiStatus({
+                status: 'downloading',
+                progress: Math.min(0.94, ratio * 0.94),
+                writtenBytes: written,
+                totalBytes: total,
+              });
+            },
+          });
+          downloadedUri = out.uri;
+          resolvedExt = out.resolvedExt;
+          break;
+        } catch (err: any) {
+          lastErr = err;
+          if (err?.isExpiredUrl) sawExpired = true;
+        }
+      }
+      if (downloadedUri) break;
+      if (sawExpired && attempt === 0 && payload.onUrlExpired) {
+        const fresh = await payload.onUrlExpired().catch(() => null);
+        const nextList = isVideoExport ? fresh?.videoCandidates : fresh?.audioCandidates;
+        if (nextList?.length) {
+          activeCandidates = nextList;
+          continue;
+        }
+      }
+      break;
+    }
+
+    if (!downloadedUri) {
+      throw lastErr || new Error('تعذر تحميل الملف للحفظ في تطبيق الملفات.');
+    }
+
+    const mimeType =
+      isVideoExport || resolvedExt === 'mp4'
+        ? 'video/mp4'
+        : resolvedExt === 'mp3'
+          ? 'audio/mpeg'
+          : 'audio/mp4';
+
+    pushUiStatus({ status: 'downloading', progress: 0.98 });
+    await shareLocalMediaFile(downloadedUri, mimeType);
+    pushUiStatus({ status: 'completed', progress: 1 });
+
+    setTimeout(() => {
+      useDownloadStore.setState((s) => {
+        const copy = { ...s.activeDownloads };
+        delete copy[contentId];
+        return { activeDownloads: copy };
+      });
+      this.clearActiveTaskUi(contentId);
+    }, 900);
+
+    return { savedTrack: null, savedToPhotos: false, exportedToFiles: true };
+  } catch (error: any) {
+    const msg = String(error?.message || error || 'فشل الحفظ في تطبيق الملفات');
+    pushUiStatus({ status: 'error', progress: 0, error: msg });
+    setTimeout(() => {
+      useDownloadStore.setState((s) => {
+        if (s.activeDownloads[contentId]?.status !== 'error') return s;
+        const copy = { ...s.activeDownloads };
+        delete copy[contentId];
+        return { activeDownloads: copy };
+      });
+      if (useDownloadStore.getState().activeDownloads[contentId]?.status !== 'error') return;
+      this.clearActiveTaskUi(contentId);
+    }, 2500);
+    throw error;
+  } finally {
+    await FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => { });
+    if (downloadedUri && downloadedUri !== tempUri) {
+      await FileSystem.deleteAsync(downloadedUri, { idempotent: true }).catch(() => { });
+    }
+  }
+}
+
+// Case 2: Save to A7 Offline Library (and optionally export to Photos too when saveDestination === 'both')
+const rust = getNativeMediaEngine();
+
+this.ensureProgressSubscription();
+this.activeJobMeta.set(contentId, {
+  title: payload.title,
+  artist: payload.artist,
+  thumbnail: payload.thumbnail || '',
+  mode: payload.mode,
+  onProgress: payload.onProgressUpdate,
+});
+
+pushUiStatus({ status: 'downloading', progress: 0.05 });
+
+try {
+  // Seamless JS Background Adapter when native Rust bridge isn't attached (Expo Go / Dev / OTA)
+  if (!rust) {
+    return await this.executeJsBackgroundDownload(payload, pushUiStatus);
+  }
+
+  // Unified VideoId Handoff for Native Rust Path:
+  // Probe fresh streams on matchedYoutubeId through the proven YouTube pipeline (same as SKORP - GOAT II)
+  let rustAudioCandidates = payload.mode === 'video' ? [] : [...(payload.audioCandidates || [])];
+  if (
+    payload.mode === 'audio' &&
+    payload.matchedYoutubeId &&
+    isValidYouTubeId(payload.matchedYoutubeId)
+  ) {
+    pushUiStatus({ status: 'probing', progress: 0.08 });
+    const freshProbe = await streamProbeService
+      .probeAudioStream(
+        {
+          videoId: payload.matchedYoutubeId,
+          title: payload.title,
+          artist: payload.artist,
+          album: payload.album,
+          thumbnail: payload.thumbnail,
+          duration: payload.durationMs || 180000,
+        },
+        'high'
+      )
+      .catch(() => null);
+    if (freshProbe?.candidates?.length) {
+      rustAudioCandidates = [...freshProbe.candidates, ...rustAudioCandidates];
+    }
+  }
+
+  const request: RustDownloadRequest = {
+    videoId: contentId,
+    title: payload.title || 'Media',
+    artist: payload.artist || 'Creator',
+    album: payload.album,
+    thumbnailUrl: payload.thumbnail || '',
+    artworkUrl: payload.thumbnail?.startsWith('http') ? payload.thumbnail : undefined,
+    mode: payload.mode,
+    quality: 'high',
+    durationHintMs: Math.max(1000, payload.durationMs || 180000),
+    bitrateLabelHint: payload.bitrateLabel || 'Raw M4A (AAC)',
+    videoQualityLabelHint: payload.videoQualityLabel,
+    audioCandidates: rustAudioCandidates,
+    videoCandidates: payload.mode === 'audio' ? [] : payload.videoCandidates || [],
+  };
+
+  let storedRaw: RustStoredTrack;
+  try {
+    storedRaw = await rust.startDownload(request);
+  } catch (rustErr: any) {
+    const rustMsg = String(rustErr?.message || rustErr || '');
+    const isInterrupt =
+      rustMsg.toLowerCase().includes('paused') || rustMsg.toLowerCase().includes('cancelled');
+    if (payload.mode === 'audio' && !isInterrupt && (payload.onResolveAudioStage || payload.onAudio403Fallback)) {
+      let recovered: RustStoredTrack | null = null;
+      const stages: Array<1 | 2 | 3> = [1, 2, 3];
+      for (const stage of stages) {
+        if (!payload.onResolveAudioStage) break;
+        pushUiStatus({ status: 'probing', progress: 0.1 + stage * 0.03 });
+        const cands = await payload.onResolveAudioStage(stage).catch(() => []);
+        if (!cands.length) continue;
+        try {
+          recovered = await rust.startDownload({ ...request, audioCandidates: cands });
+          break;
+        } catch {
+          // Advance to next waterfall stage
+        }
+      }
+      if (!recovered && payload.onAudio403Fallback) {
+        const cands = await payload.onAudio403Fallback().catch(() => []);
+        if (cands.length > 0) {
+          recovered = await rust.startDownload({ ...request, audioCandidates: cands });
+        }
+      }
+      if (recovered) {
+        storedRaw = recovered;
+      } else {
+        throw rustErr;
+      }
+    } else {
+      throw rustErr;
+    }
+  }
+  let savedToPhotos = false;
+
+  if (payload.saveDestination === 'both' && storedRaw.videoLocalPath) {
+    try {
+      await saveLocalVideoToPhotos(storedRaw.videoLocalPath);
+      savedToPhotos = true;
+    } catch {
+      // Non-fatal: file is safely persisted in A7 Library even if Photos permission was declined
+    }
+  }
+
+  await saveDownloadedSourceMetadata({
+    videoId: contentId,
+    platform: payload.platform,
+    sourceUrl: payload.sourceUrl,
+    contentKind: payload.contentKind,
+    savedToPhotos,
+    addedAtMs: Date.now(),
+  });
+
+  const savedTrack = mapRustTrackToDownloadedTrack(storedRaw);
+  savedTrack.sourcePlatform = payload.platform;
+  savedTrack.sourceUrl = payload.sourceUrl;
+  this.cachedTracksById.set(contentId, savedTrack);
+  this.pausedResolvedMeta.delete(contentId);
+
+  const currentUid = auth.currentUser?.uid;
+  if (currentUid && isValidYouTubeId(contentId)) {
+    addFirebaseDownloadedCatalogItem(currentUid, {
+      ...savedTrack,
+      thumbnail: payload.thumbnail || savedTrack.thumbnail,
+    }).catch(() => { });
+  }
+
+  await useDownloadStore.getState().loadManifest();
+
+  setTimeout(() => {
+    useDownloadStore.setState((s) => {
+      const copy = { ...s.activeDownloads };
+      delete copy[contentId];
+      return { activeDownloads: copy };
+    });
+    this.clearActiveTaskUi(contentId);
+  }, 900);
+
+  return { savedTrack, savedToPhotos };
+} catch (error: any) {
+  const msg = String(error?.message || error || '');
+  if (error?.isPaused || msg.toLowerCase().includes('paused')) {
+    this.pausedResolvedMeta.set(contentId, payload);
+    pushUiStatus({ status: 'paused' });
+    throw Object.assign(new Error(PAUSE_SENTINEL), { isPaused: true });
+  }
+  if (error?.isCancelled || msg.toLowerCase().includes('cancelled')) {
+    useDownloadStore.setState((s) => {
+      const copy = { ...s.activeDownloads };
+      delete copy[contentId];
+      return { activeDownloads: copy };
+    });
+    this.clearActiveTaskUi(contentId);
+    throw Object.assign(new Error(CANCEL_SENTINEL), { isCancelled: true });
+  }
+
+  pushUiStatus({ status: 'error', progress: 0, error: msg || 'Download failed' });
+  setTimeout(() => {
+    useDownloadStore.setState((s) => {
+      if (s.activeDownloads[contentId]?.status !== 'error') return s;
+      const copy = { ...s.activeDownloads };
+      delete copy[contentId];
+      return { activeDownloads: copy };
+    });
+    if (useDownloadStore.getState().activeDownloads[contentId]?.status !== 'error') return;
+    this.clearActiveTaskUi(contentId);
+  }, 2500);
+  throw error;
+} finally {
+  this.activeJobMeta.delete(contentId);
+}
+  }
+
+  async exportDownloadedVideoToPhotos(item: DownloadedTrack): Promise < void> {
+  if(!item?.videoLocalUri) {
+    throw new Error('لا يوجد ملف فيديو محلي لهذا العنصر.');
+  }
+    await saveLocalVideoToPhotos(item.videoLocalUri);
+}
+
+  async pauseDownload(videoId: string): Promise < boolean > {
+  const bgPaused = await pauseBackgroundFileDownload(videoId);
+  const rust = getNativeMediaEngine();
+  const ok = bgPaused || (rust && videoId ? await rust.pauseDownload(videoId).catch(() => false) : false);
+  if(ok) {
+    const curProg = useDownloadProgressStore.getState().tasks[videoId];
+    if (curProg) {
+      useDownloadProgressStore.getState().pushThrottledProgress(
+        videoId,
+        {
+          title: curProg.title,
+          artist: curProg.artist,
+          thumbnail: curProg.thumbnail,
+          progress: curProg.progress,
+          writtenBytes: curProg.writtenBytes,
+          totalBytes: curProg.totalBytes,
+          status: 'paused',
+        },
+        true
+      );
+    }
+    useDownloadStore.setState((s) => {
+      const cur = s.activeDownloads[videoId];
+      if (!cur) return s;
+      return {
+        activeDownloads: {
+          ...s.activeDownloads,
+          [videoId]: { ...cur, status: 'paused' },
+        },
+      };
+    });
+  }
+    return ok;
+}
+
+  async resumeDownload(videoId: string): Promise < DownloadedTrack | null > {
+  if(!videoId) return null;
+  const rust = getNativeMediaEngine();
+
+  if(!rust) {
+    const resumed = await resumeBackgroundFileDownload(videoId).catch(() => false);
+    if (resumed) return null;
+    const resolvedMeta = this.pausedResolvedMeta.get(videoId);
+    if (resolvedMeta) {
+      const res = await this.downloadResolvedMedia(resolvedMeta);
+      return res.savedTrack;
+    }
+    const trackMeta = this.pausedTrackMeta.get(videoId);
+    if (trackMeta) {
+      return this.downloadTrack(trackMeta.track, {
+        mode: trackMeta.mode,
+        quality: trackMeta.quality,
+      });
+    }
+    return null;
+  }
+
+    this.ensureProgressSubscription();
+  const meta = this.pausedTrackMeta.get(videoId);
+  this.activeJobMeta.set(videoId, {
+    title: meta?.track.title,
+    artist: meta?.track.artist,
+    thumbnail: meta?.track.thumbnail || undefined,
+    mode: meta?.mode || 'audio',
+  });
+
+  try {
+    const res = await rust.resumePausedDownload(videoId);
+    if(!res) {
+      const resolvedMeta = this.pausedResolvedMeta.get(videoId);
+      if (resolvedMeta) {
+        const out = await this.downloadResolvedMedia(resolvedMeta);
+        return out.savedTrack;
+      }
+      if (meta) {
+        return this.downloadTrack(meta.track, { mode: meta.mode, quality: meta.quality });
+      }
+      return null;
+    }
+      const mapped = mapRustTrackToDownloadedTrack(res);
+    this.cachedTracksById.set(videoId, mapped);
+    this.pausedTrackMeta.delete(videoId);
+    this.pausedResolvedMeta.delete(videoId);
+    await useDownloadStore.getState().loadManifest();
+    return mapped;
+  } finally {
+    this.activeJobMeta.delete(videoId);
+  }
+}
+
+  async cancelDownload(videoId: string): Promise < void> {
+  const rust = getNativeMediaEngine();
+  this.pausedTrackMeta.delete(videoId);
+  this.pausedResolvedMeta.delete(videoId);
+  this.activeJobMeta.delete(videoId);
+  universalDownloadQueue.cancelQueued(videoId);
+  await cancelBackgroundFileDownload(videoId).catch(() => false);
+  if(rust && videoId) {
+  await rust.cancelDownload(videoId).catch(() => false);
+}
+useDownloadStore.setState((s) => {
+  const copy = { ...s.activeDownloads };
+  delete copy[videoId];
+  return { activeDownloads: copy };
+});
+this.clearActiveTaskUi(videoId);
   }
 
   async deleteDownloadedTrack(
-    videoId: string,
-    removeMode: 'audio' | 'video' | 'all' = 'all'
-  ): Promise<boolean> {
-    try {
-      const currentList = await this.getDownloadedTracks();
-      const target = currentList.find((t) => t.videoId === videoId);
-      if (!target) return false;
-
-      const cleanId = videoId.replace(/[^a-zA-Z0-9_-]/g, '_');
-      const isSharedFile = Boolean(
-        target.audioLocalUri && target.videoLocalUri && target.audioLocalUri === target.videoLocalUri
-      );
-
-      if (removeMode === 'video' && target.videoLocalUri && target.audioLocalUri) {
-        let keptAudioUri = target.audioLocalUri;
-        let audioSize = target.audioFileSizeBytes || target.fileSizeBytes || 0;
-        if (isSharedFile) {
-          // Move shared .mp4 -> _aud.mp4 so Video UI turns off while Music Audio stays intact offline
-          const audMp4 = `${TRACKS_DIR}${cleanId}_aud.mp4`;
-          await FileSystem.deleteAsync(audMp4, { idempotent: true }).catch(() => {});
-          await FileSystem.moveAsync({ from: target.videoLocalUri, to: audMp4 });
-          keptAudioUri = audMp4;
-          audioSize = target.videoFileSizeBytes || target.fileSizeBytes || 0;
-        } else {
-          await FileSystem.deleteAsync(target.videoLocalUri, { idempotent: true }).catch(() => {});
-        }
-        const downgraded: DownloadedTrack = {
-          ...target,
-          audioLocalUri: keptAudioUri,
-          audioFileSizeBytes: audioSize,
-          videoLocalUri: undefined,
-          videoFileSizeBytes: 0,
-          videoQualityLabel: undefined,
-          mediaType: 'audio',
-          fileSizeBytes: audioSize,
-          fileSizeMB: `${(audioSize / (1024 * 1024)).toFixed(1)} MB`,
-        };
-        const updatedList = currentList.map((t) => (t.videoId === videoId ? downgraded : t));
-        await this.saveManifest(updatedList);
-        await useDownloadStore.getState().loadManifest();
-        return true;
-      }
-
-      if (removeMode === 'audio' && target.audioLocalUri && target.videoLocalUri) {
-        if (!isSharedFile) {
-          await FileSystem.deleteAsync(target.audioLocalUri, { idempotent: true }).catch(() => {});
-        }
-        const videoSize = target.videoFileSizeBytes || target.fileSizeBytes || 0;
-        const downgraded: DownloadedTrack = {
-          ...target,
-          audioLocalUri: '',
-          audioFileSizeBytes: 0,
-          mediaType: 'video',
-          fileSizeBytes: videoSize,
-          fileSizeMB: `${(videoSize / (1024 * 1024)).toFixed(1)} MB`,
-        };
-        const updatedList = currentList.map((t) => (t.videoId === videoId ? downgraded : t));
-        await this.saveManifest(updatedList);
-        await useDownloadStore.getState().loadManifest();
-        return true;
-      }
-
-      if (target.audioLocalUri) {
-        await FileSystem.deleteAsync(target.audioLocalUri, { idempotent: true }).catch(() => {});
-      }
-      if (target.videoLocalUri) {
-        await FileSystem.deleteAsync(target.videoLocalUri, { idempotent: true }).catch(() => {});
-      }
-      if (target.artworkLocalUri) {
-        await FileSystem.deleteAsync(target.artworkLocalUri, { idempotent: true }).catch(() => {});
-      }
-
-      const updatedList = currentList.filter((t) => t.videoId !== videoId);
-      await this.saveManifest(updatedList);
-      await useDownloadStore.getState().loadManifest();
-      return true;
-    } catch (e) {
-      console.warn('[DownloadService] Delete error:', e);
-      return false;
+  videoId: string,
+  removeMode: 'audio' | 'video' | 'all' = 'all'
+): Promise < boolean > {
+  const rust = getNativeMediaEngine();
+  const rustOk = rust ? await rust.deleteDownloadedTrackMode(videoId, removeMode).catch(() => false) : false;
+  const jsOk = await deleteJsFallbackTrackMode(videoId, removeMode).catch(() => false);
+  const ok = rustOk || jsOk;
+  if(ok) {
+    if (removeMode === 'all') {
+      this.cachedTracksById.delete(videoId);
+      await removeDownloadedSourceMetadata([videoId]).catch(() => { });
     }
+    await useDownloadStore.getState().loadManifest();
   }
-
-  async getStorageUsage(): Promise<{ totalBytes: number; totalMB: string; trackCount: number }> {
-    const tracks = await this.getDownloadedTracks();
-    const totalBytes = tracks.reduce((sum, t) => sum + (t.fileSizeBytes || 0), 0);
-    return {
-      totalBytes,
-      totalMB: `${(totalBytes / (1024 * 1024)).toFixed(1)} MB`,
-      trackCount: tracks.length,
-    };
-  }
-
-  /**
-   * Batch deletes multiple downloaded tracks in a single manifest write & store refresh.
-   */
-  async deleteDownloadedTracksBatch(videoIds: string[]): Promise<number> {
-    if (!videoIds || videoIds.length === 0) return 0;
-    const idSet = new Set(videoIds);
-    try {
-      const currentList = await this.getDownloadedTracks();
-      const targets = currentList.filter((t) => idSet.has(t.videoId));
-      if (targets.length === 0) return 0;
-
-      for (const target of targets) {
-        if (target.audioLocalUri) {
-          await FileSystem.deleteAsync(target.audioLocalUri, { idempotent: true }).catch(() => {});
-        }
-        if (target.videoLocalUri) {
-          await FileSystem.deleteAsync(target.videoLocalUri, { idempotent: true }).catch(() => {});
-        }
-        if (target.artworkLocalUri) {
-          await FileSystem.deleteAsync(target.artworkLocalUri, { idempotent: true }).catch(() => {});
-        }
-      }
-
-      const updatedList = currentList.filter((t) => !idSet.has(t.videoId));
-      await this.saveManifest(updatedList);
-      await useDownloadStore.getState().loadManifest();
-      return targets.length;
-    } catch (e) {
-      console.warn('[DownloadService] Batch delete error:', e);
-      return 0;
-    }
-  }
-
-  async clearAllDownloads(): Promise<boolean> {
-    try {
-      const dirInfo = await FileSystem.getInfoAsync(DOWNLOAD_BASE_DIR);
-      if (dirInfo.exists) {
-        await FileSystem.deleteAsync(DOWNLOAD_BASE_DIR, { idempotent: true });
-      }
-      await AsyncStorage.removeItem(DEVICE_OFFLINE_MANIFEST_KEY);
-      this.syncCacheFromTracks([]);
-      await this.ensureDirectories();
-      await useDownloadStore.getState().loadManifest();
-      return true;
-    } catch (e) {
-      console.warn('[DownloadService] Clear all downloads error:', e);
-      return false;
-    }
-  }
+    return ok;
 }
 
-export const downloadService = new AudioDownloadService();
+  async deleteDownloadedTracksBatch(videoIds: string[]): Promise < number > {
+  if(!videoIds.length) return 0;
+  const rust = getNativeMediaEngine();
+  const rustCount = rust ? await rust.deleteDownloadedTracksBatch(videoIds).catch(() => 0) : 0;
+  const jsCount = await deleteJsFallbackTracksBatch(videoIds).catch(() => 0);
+  for(const id of videoIds) {
+    this.cachedTracksById.delete(id);
+  }
+    await removeDownloadedSourceMetadata(videoIds).catch(() => { });
+  await useDownloadStore.getState().loadManifest();
+  return Math.max(rustCount, jsCount);
+}
+
+  async clearAllDownloads(): Promise < boolean > {
+  const rust = getNativeMediaEngine();
+  const rustOk = rust ? await rust.clearAllDownloads().catch(() => false) : false;
+  const jsOk = await clearAllJsFallbackTracks().catch(() => false);
+  const ok = rustOk || jsOk;
+  if(ok) {
+    this.cachedTracksById.clear();
+    await useDownloadStore.getState().loadManifest();
+  }
+    return ok;
+}
+
+  async getStorageUsage(): Promise < { totalBytes: number; totalMB: string; trackCount: number } > {
+  const tracks = await this.getDownloadedTracks();
+  const totalBytes = tracks.reduce((sum, t) => sum + (t.fileSizeBytes || 0), 0);
+  return {
+    totalBytes,
+    totalMB: `${(totalBytes / (1024 * 1024)).toFixed(1)} MB`,
+    trackCount: tracks.length,
+  };
+}
+}
+
+export const downloadService = new RustAudioDownloadService();
+
+export const inspectOfflineStorage = async (): Promise<void> => {
+  await downloadService.getStorageUsage().catch(() => { });
+};
 
 export function isDownloadInterruptedError(error: any): boolean {
   return Boolean(
     error?.isPaused ||
-      error?.isCancelled ||
-      error?.message === PAUSE_SENTINEL ||
-      error?.message === CANCEL_SENTINEL
+    error?.isCancelled ||
+    error?.message === PAUSE_SENTINEL ||
+    error?.message === CANCEL_SENTINEL
   );
 }
 
-/**
- * Shared queue mapper ensuring Audio Only, Video Only, and Full offline items
- * map consistently across Home, Library, Search, and Offline Queues.
- */
 export function downloadedTrackToQueueTrack(d: DownloadedTrack): Track {
   const mode = resolveDownloadedMediaMode(d);
   return {
@@ -2636,5 +1831,7 @@ export function downloadedTrackToQueueTrack(d: DownloadedTrack): Track {
     videoUrl: d.videoLocalUri,
     offlineMode: mode,
     duration: d.duration,
+    waveformPeaks: d.waveformPeaks,
+    replayGainDb: d.replayGainDb,
   };
 }

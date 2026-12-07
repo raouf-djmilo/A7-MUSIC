@@ -28,6 +28,7 @@ interface AlbumsForYouModalProps {
   visible: boolean;
   albums: ArtistAlbumItem[];
   seedArtists?: string[];
+  scopeKey?: string;
   isAr: boolean;
   onClose: () => void;
   onSelectAlbum: (album: ArtistAlbumItem) => void;
@@ -40,6 +41,7 @@ export const AlbumsForYouModal: React.FC<AlbumsForYouModalProps> = memo(
     visible,
     albums,
     seedArtists = [],
+    scopeKey = 'guest',
     isAr,
     onClose,
     onSelectAlbum,
@@ -69,7 +71,7 @@ export const AlbumsForYouModal: React.FC<AlbumsForYouModalProps> = memo(
           ? seedArtists
           : base.map((a) => a.artist || '').filter(Boolean);
 
-      fetchExtendedAlbumsForYou(artistSeeds, base, TARGET_ALBUMS_COUNT)
+      fetchExtendedAlbumsForYou(artistSeeds, base, TARGET_ALBUMS_COUNT, scopeKey)
         .then((expanded) => {
           if (alive && expanded.length > 0) {
             setDisplayAlbums(expanded.slice(0, TARGET_ALBUMS_COUNT));
@@ -83,7 +85,7 @@ export const AlbumsForYouModal: React.FC<AlbumsForYouModalProps> = memo(
       return () => {
         alive = false;
       };
-    }, [visible, albums, seedArtists]);
+    }, [visible, albums, seedArtists, scopeKey]);
 
     const leadCoverUri = useMemo(() => {
       const first = displayAlbums[0];

@@ -17,6 +17,7 @@ import { getUniversalStudioArtworkSource } from '../../../utils/artworkHelper';
 export interface QueueHistoryInlinePanelProps {
   isAr: boolean;
   isLandscape?: boolean;
+  isDark?: boolean;
   onTrackSelected?: () => void;
 }
 
@@ -26,8 +27,9 @@ export interface QueueHistoryInlinePanelProps {
  * while keeping the player controls, timeline scrubber, and volume slider intact.
  */
 export const QueueHistoryInlinePanel: React.FC<QueueHistoryInlinePanelProps> = React.memo(
-  ({ isAr, isLandscape = false, onTrackSelected }) => {
-    const { isDark } = useTheme();
+  ({ isAr, isLandscape = false, isDark: isDarkProp, onTrackSelected }) => {
+    const { isDark: themeDark } = useTheme();
+    const isDark = isDarkProp ?? themeDark;
     const textPrimary = isDark ? '#FFFFFF' : '#0F172A';
     const textRow = isDark ? 'rgba(255, 255, 255, 0.92)' : '#0F172A';
     const textInactive = isDark ? 'rgba(255, 255, 255, 0.45)' : 'rgba(15, 23, 42, 0.45)';

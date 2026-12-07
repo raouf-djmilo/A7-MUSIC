@@ -30,12 +30,17 @@ export interface LibrarySubHeaderProps {
   searchPlaceholder?: string;
   onPrimaryAddPress?: () => void;
   primaryAddIcon?: keyof typeof Ionicons.glyphMap;
+  primaryAddTint?: string;
   /** Play / Start music action (used on Downloaded screen) */
   onPlayAllPress?: () => void;
   /** Multi-Select toggle (used on Downloaded screen top-right pill) */
   showSelectToggle?: boolean;
   isSelectMode?: boolean;
   onToggleSelectMode?: () => void;
+  /** Optional leading horizontal inset for the large title (avoids overlapping floating overlays) */
+  titleInsetStart?: number;
+  /** Hide the portrait/landscape screen title row cleanly (used on minimalist Downloaded screen) */
+  hideLargeTitle?: boolean;
 }
 
 /**
@@ -62,10 +67,13 @@ export const LibrarySubHeader: React.FC<LibrarySubHeaderProps> = React.memo(
     searchPlaceholder,
     onPrimaryAddPress,
     primaryAddIcon = 'add',
+    primaryAddTint,
     onPlayAllPress,
     showSelectToggle = false,
     isSelectMode = false,
     onToggleSelectMode,
+    titleInsetStart = 0,
+    hideLargeTitle = false,
   }) => {
     const { isLandscape, safeInsets, rotationStageStyle } = useDynamicOrientationMotion();
     const rowDirection = isAr ? 'row-reverse' : 'row';
@@ -104,7 +112,7 @@ export const LibrarySubHeader: React.FC<LibrarySubHeaderProps> = React.memo(
           tint: palette.accent,
           label: isAr ? 'تشغيل' : 'Play',
           onPress: () => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
             onPlayAllPress();
           },
         });
@@ -115,7 +123,7 @@ export const LibrarySubHeader: React.FC<LibrarySubHeaderProps> = React.memo(
           icon: 'checkmark-circle-outline',
           label: isAr ? 'تحديد' : 'Select',
           onPress: () => {
-            Haptics.selectionAsync().catch(() => {});
+            Haptics.selectionAsync().catch(() => { });
             onToggleSelectMode();
           },
         });
@@ -124,9 +132,10 @@ export const LibrarySubHeader: React.FC<LibrarySubHeaderProps> = React.memo(
         actionButtons.push({
           key: 'primary-add',
           icon: primaryAddIcon,
+          tint: primaryAddTint,
           label: isAr ? 'إضافة' : 'Add',
           onPress: () => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
             onPrimaryAddPress();
           },
         });
@@ -138,7 +147,7 @@ export const LibrarySubHeader: React.FC<LibrarySubHeaderProps> = React.memo(
           tint: searchOpen ? palette.accent : undefined,
           label: isAr ? 'بحث' : 'Search',
           onPress: () => {
-            Haptics.selectionAsync().catch(() => {});
+            Haptics.selectionAsync().catch(() => { });
             onToggleSearch();
           },
         });
@@ -150,7 +159,7 @@ export const LibrarySubHeader: React.FC<LibrarySubHeaderProps> = React.memo(
           tint: sortMode && sortMode !== 'recent' ? palette.accent : undefined,
           label: isAr ? 'ترتيب' : 'Sort',
           onPress: () => {
-            Haptics.selectionAsync().catch(() => {});
+            Haptics.selectionAsync().catch(() => { });
             onCycleSort();
           },
         });
@@ -175,7 +184,7 @@ export const LibrarySubHeader: React.FC<LibrarySubHeaderProps> = React.memo(
           <TouchableOpacity
             activeOpacity={0.78}
             onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
               if (isSelectMode && onToggleSelectMode) {
                 onToggleSelectMode();
               } else {
@@ -208,7 +217,7 @@ export const LibrarySubHeader: React.FC<LibrarySubHeaderProps> = React.memo(
             </LiquidGlassSurface>
           </TouchableOpacity>
 
-          {isLandscape && (
+          {isLandscape && !hideLargeTitle && (
             <View style={styles.landscapeTitleWrap}>
               <Text
                 style={[
@@ -231,7 +240,7 @@ export const LibrarySubHeader: React.FC<LibrarySubHeaderProps> = React.memo(
             <TouchableOpacity
               activeOpacity={0.78}
               onPress={() => {
-                Haptics.selectionAsync().catch(() => {});
+                Haptics.selectionAsync().catch(() => { });
                 onToggleSelectMode();
               }}
             >
@@ -321,8 +330,17 @@ export const LibrarySubHeader: React.FC<LibrarySubHeaderProps> = React.memo(
         </View>
 
         {/* Portrait Large Bold Apple Music Header */}
-        {!isLandscape && (
-          <View style={[styles.largeTitleRow, { flexDirection: rowDirection }]}>
+        {!isLandscape && !hideLargeTitle && (
+          <View
+            style={[
+              styles.largeTitleRow,
+              {
+                flexDirection: rowDirection,
+                paddingLeft: isAr ? 0 : titleInsetStart,
+                paddingRight: isAr ? titleInsetStart : 0,
+              },
+            ]}
+          >
             <View style={{ flex: 1 }}>
               <Text
                 style={[
@@ -459,7 +477,7 @@ const styles = StyleSheet.create({
     marginTop: 1,
   },
   largeTitleRow: {
-    marginTop: 12,
+    marginTop: 6,
     marginBottom: 4,
     alignItems: 'flex-end',
     justifyContent: 'space-between',

@@ -1,8 +1,14 @@
-import { NativeModules, Platform } from 'react-native';
+import { AppState, NativeModules, Platform } from 'react-native';
 import TrackPlayer, { Event } from 'react-native-track-player';
 import * as FileSystem from 'expo-file-system/legacy';
 import type { Track } from '../../store/useAudioStore';
 import { getUniversalStudioArtwork, resolveLockScreenSquareArtworkAsync } from '../../utils/artworkHelper';
+import {
+  activateNativeBackgroundAudioSessionAsync,
+  isNativeSystemAudioAvailable,
+  startNativeSilentAnchorAsync,
+  stopNativeSilentAnchorAsync,
+} from '../systemAudioService';
 import { cleanArtistForLockScreen, getActivePlayerBridge } from './youtubeEngineBridge';
 
 // Standard MPEG-1 Layer 3 silent frame in Base64 (150 bytes binary = 26.1ms)
@@ -91,9 +97,12 @@ export const configureAudioSession = async (
     lastConfiguredBgSetting = backgroundEnabled;
     lastConfiguredEngine = activeEngine;
 
-    // On iOS during active YouTube WKWebView playback with expo-video anchor prewarmed,
-    // VideoManager owns `.playback` + `.moviePlayback` + `.mixWithOthers`. Avoid re-calling
-    // expo-av setAudioModeAsync (`mode: .default`), which ping-pongs AVAudioSession.mode and drops audio.
+    if (Platform.OS === 'ios' && isNativeSystemAudioAvailable() && backgroundEnabled) {
+      await activateNativeBackgroundAudioSessionAsync(false);
+      return;
+    }
+
+    // Fallback when native module isn't linked (e.g. Expo Go)
     if (
       Platform.OS === 'ios' &&
       activeEngine === 'youtube' &&
@@ -109,8 +118,6 @@ export const configureAudioSession = async (
         staysActiveInBackground: backgroundEnabled,
         playsInSilentModeIOS: true,
         shouldDuckAndroid: false,
-        // CRITICAL: MixWithOthers (2) on iOS when YouTube WKWebView runs keeps host AVAudioSession
-        // permanently in `.playback` background mode without stealing focus from WKWebView or _silentAnchorPlayer.
         interruptionModeIOS: Platform.OS === 'ios' && activeEngine === 'youtube' ? 2 : 1,
         interruptionModeAndroid: 1,
         playThroughEarpieceAndroid: false,
@@ -134,6 +141,9 @@ export const prepareNativeEngineForYouTube = async (): Promise<void> => {
       await TrackPlayer.pause().catch(() => {});
       await TrackPlayer.reset().catch(() => {});
       lastConfiguredEngine = null;
+      if (Platform.OS === 'ios' && isNativeSystemAudioAvailable()) {
+        await activateNativeBackgroundAudioSessionAsync(false);
+      }
     }
   } catch {
     // Non-fatal
@@ -157,6 +167,18 @@ export const updateNowPlayingLockScreen = async (
   } catch {}
 
   const trackId = track.videoId || track.title;
+
+  // In iOS background, MPNowPlayingInfoCenter advances elapsed time natively;
+  // skipping periodic JS metadata rewrites prevents background bridge churn and audio stutters.
+  if (
+    Platform.OS === 'ios' &&
+    AppState.currentState === 'background' &&
+    !forceUpdate &&
+    lastLockScreenTrackId === trackId
+  ) {
+    return;
+  }
+
   const elapsedSec = Math.max(0, Math.floor((positionMillis || 0) / 1000));
   const rawDurSec = Math.floor((durationMillis || 0) / 1000);
   const trackDurSec = track.duration ? Math.floor(track.duration / 1000) : 0;
@@ -285,6 +307,10 @@ export const markTrackEndHandled = (trackKey: string): boolean => {
 };
 
 export const prewarmSilentBackgroundAnchor = async (): Promise<void> => {
+  if (Platform.OS === 'ios' && isNativeSystemAudioAvailable()) {
+    await activateNativeBackgroundAudioSessionAsync(false);
+    return;
+  }
   if (_silentAnchorPlayer || _isStartingAnchor) return;
   try {
     _isStartingAnchor = true;
@@ -308,6 +334,10 @@ export const prewarmSilentBackgroundAnchor = async (): Promise<void> => {
 };
 
 export const startSilentBackgroundKeepAlive = async (): Promise<void> => {
+  if (Platform.OS === 'ios' && isNativeSystemAudioAvailable()) {
+    await startNativeSilentAnchorAsync();
+    return;
+  }
   if (_silentAnchorPlayer) {
     try {
       _silentAnchorPlayer.staysActiveInBackground = true;
@@ -353,6 +383,10 @@ export const startSilentBackgroundKeepAlive = async (): Promise<void> => {
 };
 
 export const pauseSilentBackgroundKeepAlive = (): void => {
+  if (Platform.OS === 'ios' && isNativeSystemAudioAvailable()) {
+    stopNativeSilentAnchorAsync().catch(() => {});
+    return;
+  }
   try {
     if (_silentAnchorPlayer) {
       _silentAnchorPlayer.pause();
@@ -361,6 +395,9 @@ export const pauseSilentBackgroundKeepAlive = (): void => {
 };
 
 export const stopSilentBackgroundKeepAlive = (): void => {
+  if (Platform.OS === 'ios' && isNativeSystemAudioAvailable()) {
+    stopNativeSilentAnchorAsync().catch(() => {});
+  }
   try {
     if (_silentAnchorPlayer) {
       const p = _silentAnchorPlayer;

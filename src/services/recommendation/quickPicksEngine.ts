@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getNativeMediaEngine } from '../../../modules/a7-media-engine/src';
 import type { Track } from '../../store/useAudioStore';
 import {
   cleanArtistName,
@@ -79,6 +80,33 @@ function getOrCreatePoolState(poolKey: string): QuickPicksPoolState {
   return fresh;
 }
 
+function applyRecentShown(
+  poolState: QuickPicksPoolState,
+  result: Track[],
+  epoch: number,
+  recordShown: boolean
+): void {
+  if (!recordShown || result.length === 0) return;
+  const chosenIds = result.map((t) => t.videoId).filter(Boolean);
+  poolState.recentShownIds = [
+    ...poolState.recentShownIds.filter((id) => !chosenIds.includes(id)),
+    ...chosenIds,
+  ].slice(-RECENT_SHOWN_WINDOW);
+  poolState.epoch = epoch;
+}
+
+function firePrewarmHomeCovers(tracks: Track[]): void {
+  const rust = getNativeMediaEngine();
+  if (!rust?.prewarmHomeCovers || tracks.length === 0) return;
+  const seeds = tracks.slice(0, 12).map((t) => ({
+    videoId: t.videoId,
+    thumbnailUrl: t.thumbnail || '',
+    title: t.title || '',
+    artist: t.artist || '',
+  }));
+  rust.prewarmHomeCovers(JSON.stringify(seeds)).catch(() => 0);
+}
+
 function schedulePoolPersist(poolKey: string): void {
   const prev = poolPersistTimers.get(poolKey);
   if (prev) clearTimeout(prev);
@@ -93,7 +121,23 @@ function schedulePoolPersist(poolKey: string): void {
       epoch: state.epoch,
       updatedAt: Date.now(),
     };
-    AsyncStorage.setItem(`${POOL_STORAGE_PREFIX}${poolKey}`, JSON.stringify(compact)).catch(() => {});
+    const json = JSON.stringify(compact);
+    const rust = getNativeMediaEngine();
+    if (rust?.saveHomeCache) {
+      const scopeKey = poolKey.split('::')[0] || 'guest';
+      rust
+        .saveHomeCache(`qp_pool::${poolKey}`, scopeKey, 'quick_picks_pool', json, compact.updatedAt)
+        .then((ok) => {
+          if (!ok) {
+            AsyncStorage.setItem(`${POOL_STORAGE_PREFIX}${poolKey}`, json).catch(() => {});
+          }
+        })
+        .catch(() => {
+          AsyncStorage.setItem(`${POOL_STORAGE_PREFIX}${poolKey}`, json).catch(() => {});
+        });
+      return;
+    }
+    AsyncStorage.setItem(`${POOL_STORAGE_PREFIX}${poolKey}`, json).catch(() => {});
   }, 450);
 
   poolPersistTimers.set(poolKey, timer);
@@ -102,10 +146,8 @@ function schedulePoolPersist(poolKey: string): void {
 async function hydratePoolFromStorage(poolKey: string): Promise<void> {
   const state = getOrCreatePoolState(poolKey);
   if (state.candidates.length > 0) return;
-  try {
-    const raw = await AsyncStorage.getItem(`${POOL_STORAGE_PREFIX}${poolKey}`);
-    if (!raw) return;
-    const parsed = JSON.parse(raw);
+
+  const applyParsed = (parsed: any): boolean => {
     if (Array.isArray(parsed?.candidates) && parsed.candidates.length > 0) {
       mergeCandidatesIntoPool(state, parsed.candidates);
       if (Array.isArray(parsed.recentShownIds)) {
@@ -114,6 +156,36 @@ async function hydratePoolFromStorage(poolKey: string): Promise<void> {
       if (typeof parsed.epoch === 'number') {
         state.epoch = parsed.epoch;
       }
+      return true;
+    }
+    return false;
+  };
+
+  const rust = getNativeMediaEngine();
+  if (rust?.getHomeCache) {
+    try {
+      const row = await rust.getHomeCache(`qp_pool::${poolKey}`);
+      if (row?.payloadJson && applyParsed(JSON.parse(row.payloadJson))) {
+        return;
+      }
+    } catch {
+      // Fall through to legacy migration
+    }
+  }
+
+  try {
+    const legacyKey = `${POOL_STORAGE_PREFIX}${poolKey}`;
+    const raw = await AsyncStorage.getItem(legacyKey);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (applyParsed(parsed) && rust?.saveHomeCache) {
+      const scopeKey = poolKey.split('::')[0] || 'guest';
+      rust
+        .saveHomeCache(`qp_pool::${poolKey}`, scopeKey, 'quick_picks_pool', raw, Date.now())
+        .then((saved) => {
+          if (saved) AsyncStorage.removeItem(legacyKey).catch(() => {});
+        })
+        .catch(() => {});
     }
   } catch {
     // Non-fatal
@@ -253,18 +325,68 @@ function scoreAndSelectNine(params: {
   }
 
   const result = picked.slice(0, QUICK_PICKS_TARGET_COUNT);
+  applyRecentShown(poolState, result, epoch, recordShown);
+  return result;
+}
 
-  if (recordShown && result.length > 0) {
-    const chosenIds = result.map((t) => t.videoId).filter(Boolean);
-    const nextRecent = [
-      ...poolState.recentShownIds.filter((id) => !chosenIds.includes(id)),
-      ...chosenIds,
-    ].slice(-RECENT_SHOWN_WINDOW);
-    poolState.recentShownIds = nextRecent;
-    poolState.epoch = epoch;
+async function scoreAndSelectNineAsync(params: {
+  poolState: QuickPicksPoolState;
+  extraCandidates: Track[];
+  seedTrack?: Track | null;
+  taste: UnifiedTasteVector;
+  mood: HomeMoodFilter;
+  epoch: number;
+  recordShown: boolean;
+}): Promise<Track[]> {
+  const { poolState, extraCandidates, seedTrack, taste, mood, epoch, recordShown } = params;
+  const rust = getNativeMediaEngine();
+  if (!rust?.scoreQuickPicksJson) {
+    return scoreAndSelectNine(params);
   }
 
-  return result;
+  const candidateMap = new Map<string, Track>();
+  const addCandidate = (t?: Track | null) => {
+    if (!t?.videoId || t.videoId === seedTrack?.videoId || taste.excludedVideoIds.has(t.videoId)) {
+      return;
+    }
+    if (!candidateMap.has(t.videoId)) {
+      candidateMap.set(t.videoId, normalizePickTrack(t));
+    }
+  };
+
+  poolState.candidates.forEach(addCandidate);
+  extraCandidates.forEach(addCandidate);
+  taste.familiarPool.forEach(addCandidate);
+
+  const candidates = Array.from(candidateMap.values());
+  if (candidates.length === 0) return [];
+
+  try {
+    const rawOut = await rust.scoreQuickPicksJson(
+      JSON.stringify({
+        candidates,
+        recentShownIds: poolState.recentShownIds,
+        excludedIds: Array.from(taste.excludedVideoIds),
+        seedVideoId: seedTrack?.videoId || '',
+        seedArtist: seedTrack?.artist || '',
+        mood,
+        epoch,
+        artistWeights: taste.artistWeights,
+        horizonArtists: taste.horizonArtists,
+        limit: QUICK_PICKS_TARGET_COUNT,
+      })
+    );
+    const parsed = JSON.parse(rawOut) as Track[];
+    if (Array.isArray(parsed)) {
+      const result = parsed.slice(0, QUICK_PICKS_TARGET_COUNT);
+      applyRecentShown(poolState, result, epoch, recordShown);
+      return result;
+    }
+  } catch {
+    // Fallback to JS scoring
+  }
+
+  return scoreAndSelectNine(params);
 }
 
 async function fetchLightweightPoolBatch(params: {
@@ -426,7 +548,7 @@ export async function generateReactiveQuickPicks(params: {
   // Fast 0ms path when warm pool already has enough candidates to produce a fresh 9-track set
   const totalEligible = poolState.candidates.length + fallbackPool.length + taste.familiarPool.length;
   if (unseenCount >= QUICK_PICKS_TARGET_COUNT || (skipNetwork && totalEligible > 0)) {
-    const result = scoreAndSelectNine({
+    const result = await scoreAndSelectNineAsync({
       poolState,
       extraCandidates: fallbackPool,
       seedTrack,
@@ -443,6 +565,7 @@ export async function generateReactiveQuickPicks(params: {
         generatedAt: Date.now(),
       });
       schedulePoolPersist(poolKey);
+      firePrewarmHomeCovers(result);
     }
 
     // Quietly top up pool in background ONLY if unseen inventory is running low
@@ -488,7 +611,7 @@ export async function generateReactiveQuickPicks(params: {
       // Non-fatal
     }
 
-    const result = scoreAndSelectNine({
+    const result = await scoreAndSelectNineAsync({
       poolState,
       extraCandidates: fallbackPool,
       seedTrack,
@@ -505,6 +628,7 @@ export async function generateReactiveQuickPicks(params: {
         generatedAt: Date.now(),
       });
       schedulePoolPersist(poolKey);
+      firePrewarmHomeCovers(result);
     }
     return result;
   })();

@@ -10,8 +10,16 @@ public final class A7SystemAudioModule: Module {
 
   private var volumeObservation: NSKeyValueObservation?
   private var routeObserver: NSObjectProtocol?
+  private var lifecycleRouteObserver: NSObjectProtocol?
+  private var interruptionObserver: NSObjectProtocol?
+  private var mediaResetObserver: NSObjectProtocol?
   private var hiddenVolumeView: MPVolumeView?
   private weak var cachedVolumeSlider: UISlider?
+  private var silentAudioPlayer: AVAudioPlayer?
+  private var anchorDesiredActive: Bool = false
+  private var lastMixWithOthers: Bool?
+  private var lastSessionActive: Bool = false
+  private let sessionLock = NSLock()
 
   public func definition() -> ModuleDefinition {
     Name("A7SystemAudio")
@@ -25,6 +33,41 @@ public final class A7SystemAudioModule: Module {
       DispatchQueue.main.async { [weak self] in
         _ = self?.ensureVolumeSliderReady()
       }
+      self.sessionLock.lock()
+      self.prepareSilentPcmAnchorLocked()
+      self.sessionLock.unlock()
+      self.setupInterruptionObserver()
+    }
+
+    AsyncFunction("activateBackgroundAudioSession") { (mixWithOthers: Bool) in
+      self.sessionLock.lock()
+      defer { self.sessionLock.unlock() }
+      Self.configureNativeAudioSession(
+        mixWithOthers: mixWithOthers,
+        lastMix: &self.lastMixWithOthers,
+        lastActive: &self.lastSessionActive
+      )
+    }
+
+    AsyncFunction("startNativeSilentAnchor") {
+      self.sessionLock.lock()
+      defer { self.sessionLock.unlock() }
+      // Use consistent non-mixing .playback category matching TrackPlayer so CoreAudio
+      // never resets hardware routes and iOS preserves Lock Screen Now Playing priority.
+      Self.configureNativeAudioSession(
+        mixWithOthers: false,
+        lastMix: &self.lastMixWithOthers,
+        lastActive: &self.lastSessionActive
+      )
+      self.anchorDesiredActive = true
+      self.startSilentPcmAnchor()
+    }
+
+    AsyncFunction("stopNativeSilentAnchor") {
+      self.sessionLock.lock()
+      defer { self.sessionLock.unlock() }
+      self.anchorDesiredActive = false
+      self.stopSilentPcmAnchor()
     }
 
     AsyncFunction("getSystemVolume") { () -> Double in
@@ -103,6 +146,19 @@ public final class A7SystemAudioModule: Module {
         NotificationCenter.default.removeObserver(prev)
         self.routeObserver = nil
       }
+      if let prevLifeRoute = self.lifecycleRouteObserver {
+        NotificationCenter.default.removeObserver(prevLifeRoute)
+        self.lifecycleRouteObserver = nil
+      }
+      if let prevInt = self.interruptionObserver {
+        NotificationCenter.default.removeObserver(prevInt)
+        self.interruptionObserver = nil
+      }
+      if let prevReset = self.mediaResetObserver {
+        NotificationCenter.default.removeObserver(prevReset)
+        self.mediaResetObserver = nil
+      }
+      self.stopSilentPcmAnchor()
       DispatchQueue.main.async { [weak self] in
         self?.cachedVolumeSlider = nil
         self?.hiddenVolumeView?.removeFromSuperview()
@@ -233,6 +289,168 @@ public final class A7SystemAudioModule: Module {
       "portType": first.portType.rawValue,
       "kind": kind
     ]
+  }
+
+  private static func configureNativeAudioSession(
+    mixWithOthers: Bool,
+    lastMix: inout Bool?,
+    lastActive: inout Bool
+  ) {
+    // Always maintain unified `.playback` (options: []) within A7 Music so same-process
+    // WKWebView + AVAudioPlayer + AVPlayer mix natively without toggling `.mixWithOthers`
+    // or forcing CoreAudio hardware route resets on background exit / foreground return.
+    let _ = mixWithOthers
+    let session = AVAudioSession.sharedInstance()
+    if lastActive && lastMix == false && session.category == .playback && session.categoryOptions == [] {
+      return
+    }
+    do {
+      if session.category != .playback || session.categoryOptions != [] {
+        try session.setCategory(.playback, mode: .default, options: [])
+      }
+      try session.setActive(true)
+      lastMix = false
+      lastActive = true
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+
+  private func setupInterruptionObserver() {
+    if let prev = interruptionObserver {
+      NotificationCenter.default.removeObserver(prev)
+    }
+    if let prevReset = mediaResetObserver {
+      NotificationCenter.default.removeObserver(prevReset)
+    }
+    if let prevLifeRoute = lifecycleRouteObserver {
+      NotificationCenter.default.removeObserver(prevLifeRoute)
+    }
+
+    interruptionObserver = NotificationCenter.default.addObserver(
+      forName: AVAudioSession.interruptionNotification,
+      object: AVAudioSession.sharedInstance(),
+      queue: .main
+    ) { [weak self] note in
+      guard
+        let self = self,
+        let info = note.userInfo,
+        let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+        let type = AVAudioSession.InterruptionType(rawValue: rawType)
+      else { return }
+
+      if type == .ended {
+        let rawOpts = (info[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
+        let opts = AVAudioSession.InterruptionOptions(rawValue: rawOpts)
+        if opts.contains(.shouldResume) {
+          self.sessionLock.lock()
+          let shouldResumeAnchor = self.anchorDesiredActive
+          if shouldResumeAnchor {
+            Self.configureNativeAudioSession(
+              mixWithOthers: false,
+              lastMix: &self.lastMixWithOthers,
+              lastActive: &self.lastSessionActive
+            )
+            self.startSilentPcmAnchor()
+          }
+          self.sessionLock.unlock()
+        }
+      }
+    }
+
+    mediaResetObserver = NotificationCenter.default.addObserver(
+      forName: AVAudioSession.mediaServicesWereResetNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self = self else { return }
+      self.sessionLock.lock()
+      self.lastSessionActive = false
+      self.lastMixWithOthers = nil
+      self.silentAudioPlayer = nil
+      self.prepareSilentPcmAnchorLocked()
+      if self.anchorDesiredActive {
+        Self.configureNativeAudioSession(
+          mixWithOthers: false,
+          lastMix: &self.lastMixWithOthers,
+          lastActive: &self.lastSessionActive
+        )
+        self.startSilentPcmAnchor()
+      }
+      self.sessionLock.unlock()
+    }
+
+    lifecycleRouteObserver = NotificationCenter.default.addObserver(
+      forName: AVAudioSession.routeChangeNotification,
+      object: AVAudioSession.sharedInstance(),
+      queue: .main
+    ) { [weak self] note in
+      guard let self = self else { return }
+      let rawReason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) ?? 0
+      let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason)
+      if reason == .newDeviceAvailable || reason == .categoryChange || reason == .wakeFromSleep {
+        self.sessionLock.lock()
+        if self.anchorDesiredActive {
+          try? AVAudioSession.sharedInstance().setActive(true)
+          self.startSilentPcmAnchor()
+        }
+        self.sessionLock.unlock()
+      }
+    }
+  }
+
+  private func prepareSilentPcmAnchorLocked() {
+    guard silentAudioPlayer == nil else { return }
+    let wavData = Self.makeSilentWavData(durationSeconds: 1, sampleRate: 8000)
+    if let player = try? AVAudioPlayer(data: wavData, fileTypeHint: AVFileType.wav.rawValue) {
+      player.numberOfLoops = -1
+      player.volume = 0.005
+      player.prepareToPlay()
+      silentAudioPlayer = player
+    }
+  }
+
+  private func startSilentPcmAnchor() {
+    prepareSilentPcmAnchorLocked()
+    if let existing = silentAudioPlayer, !existing.isPlaying {
+      existing.play()
+    }
+  }
+
+  private func stopSilentPcmAnchor() {
+    // Pause rather than deallocating so re-arming during swipe transitions is <1ms and glitch-free
+    if let existing = silentAudioPlayer, existing.isPlaying {
+      existing.pause()
+    }
+  }
+
+  /// Generates a tiny 1-second silent 8kHz mono PCM WAV buffer in memory (zero disk I/O, zero VideoManager hijack).
+  private static func makeSilentWavData(durationSeconds: Int, sampleRate: UInt32) -> Data {
+    let numSamples = Int(sampleRate) * max(1, durationSeconds)
+    let dataSize = UInt32(numSamples * 2)
+    var data = Data(capacity: 44 + Int(dataSize))
+    func appendLE(_ val: UInt32) {
+      var le = val.littleEndian
+      data.append(Data(bytes: &le, count: 4))
+    }
+    func appendLE16(_ val: UInt16) {
+      var le = val.littleEndian
+      data.append(Data(bytes: &le, count: 2))
+    }
+    data.append("RIFF".data(using: .ascii)!)
+    appendLE(36 + dataSize)
+    data.append("WAVEfmt ".data(using: .ascii)!)
+    appendLE(16)
+    appendLE16(1)
+    appendLE16(1)
+    appendLE(sampleRate)
+    appendLE(sampleRate * 2)
+    appendLE16(2)
+    appendLE16(16)
+    data.append("data".data(using: .ascii)!)
+    appendLE(dataSize)
+    data.append(Data(count: Int(dataSize)))
+    return data
   }
 }
 

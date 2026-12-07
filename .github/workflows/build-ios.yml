@@ -113,6 +113,23 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cocoapods-
 
+      - name: Setup Rust Toolchain for iOS Core
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Rust Cargo Builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/a7-media-core
+          shared-key: a7-media-core-ios
+
+      - name: Test & Build Rust A7MediaCore XCFramework
+        run: |
+          cargo test --manifest-path native/a7-media-core/Cargo.toml
+          chmod +x native/a7-media-core/scripts/build-ios.sh
+          bash native/a7-media-core/scripts/build-ios.sh
+
       - name: Expo Prebuild iOS
         run: npx expo prebuild --platform ios --clean --no-install
 

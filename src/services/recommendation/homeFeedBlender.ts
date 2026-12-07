@@ -1,4 +1,5 @@
 import type { Track } from '../../store/useAudioStore';
+import { getNativeMediaEngine } from '../../../modules/a7-media-engine/src';
 import {
   cleanArtistName,
   fetchYouTubeUpNextRadio,
@@ -140,6 +141,57 @@ export function rankAndBlendHomeTracks(
   return [...finalPrefix, ...interleaved];
 }
 
+function normalizeBlendTrack(t: Track): Track {
+  return {
+    ...t,
+    thumbnail: getUniversalStudioArtwork(t.thumbnail, t.title, t.artist, t.videoId),
+    artistAvatar: t.artistAvatar || getUniversalArtistAvatar(null, t.artist),
+  };
+}
+
+export async function rankAndBlendHomeTracksAsync(
+  discovered: Track[],
+  taste: UnifiedTasteVector,
+  activeTrack?: Track | null,
+  limit: number = 24
+): Promise<Track[]> {
+  const rust = getNativeMediaEngine();
+  if (!rust?.rankHomeTracksJson) {
+    return rankAndBlendHomeTracks(discovered, taste, activeTrack, limit);
+  }
+
+  try {
+    const discoveredNorm = discovered
+      .filter((t) => Boolean(t?.videoId))
+      .map(normalizeBlendTrack);
+    const familiarNorm = taste.familiarPool
+      .filter((t) => Boolean(t?.videoId))
+      .map(normalizeBlendTrack);
+    const activeNorm = activeTrack?.videoId ? normalizeBlendTrack(activeTrack) : null;
+
+    const rawOut = await rust.rankHomeTracksJson(
+      JSON.stringify({
+        discovered: discoveredNorm,
+        familiar: familiarNorm,
+        excludedIds: Array.from(taste.excludedVideoIds),
+        artistWeights: taste.artistWeights,
+        activeTrack: activeNorm,
+        horizonCursor: taste.horizonCursor,
+        limit,
+        familiarQuota: taste.mode === 'google_youtube' ? 4 : 2,
+      })
+    );
+    const parsed = JSON.parse(rawOut) as Track[];
+    if (Array.isArray(parsed)) {
+      return parsed;
+    }
+  } catch {
+    // Fallback to JS ranking
+  }
+
+  return rankAndBlendHomeTracks(discovered, taste, activeTrack, limit);
+}
+
 /**
  * Generates a quota-safe, dual-mode Home Tab recommendation batch:
  * - Respects cached TTL unless `forceRefresh` is requested
@@ -237,7 +289,7 @@ export async function generateHomeRecommendationBatch(
       ).catch(() => {});
     }
 
-    const tracks = rankAndBlendHomeTracks(
+    const tracks = await rankAndBlendHomeTracksAsync(
       discoveredPool,
       taste,
       options?.activeTrack,

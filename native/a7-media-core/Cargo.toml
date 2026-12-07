@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/a7-media-core",
+    "crates/uniffi-bindgen",
+]
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"

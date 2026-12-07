@@ -44,6 +44,7 @@ export * from './types';
 export { buildUnifiedTasteVector } from './tasteAggregator';
 export { generateHomeRecommendationBatch, rankAndBlendHomeTracks } from './homeFeedBlender';
 export {
+  buildInstantLocalDashboardFeed,
   fetchExtendedAlbumsForYou,
   generateHomeDashboardFeed,
 } from './homeDashboardEngine';
@@ -72,6 +73,7 @@ export {
 export {
   clearHomeFeedCache,
   DASHBOARD_FRESH_TTL_MS,
+  getAlbumsExtendedCache,
   getDashboardFeedCache,
   getDashboardFeedCacheSync,
   getHomeFeedCache,
@@ -79,6 +81,7 @@ export {
   HOME_FEED_FRESH_TTL_MS,
   isDashboardFeedFresh,
   isHomeBatchFresh,
+  saveAlbumsExtendedCache,
   saveDashboardFeedCache,
   saveHomeFeedCache,
 } from './homeFeedCache';
@@ -124,6 +127,7 @@ export async function getHomeDashboardFeed(
     activeTrack?: Track | null;
     forceRefresh?: boolean;
     learnedArtistScores?: Record<string, number>;
+    onPartialFeed?: (feed: HomeDashboardFeed) => void;
   }
 ): Promise<HomeDashboardResult> {
   await loadDeepTasteGraph(input.uid).catch(() => null);
@@ -133,6 +137,7 @@ export async function getHomeDashboardFeed(
     activeTrack: options?.activeTrack ?? input.activeTrack,
     forceRefresh: options?.forceRefresh,
     youtubeTaste: input.youtubeTaste,
+    onPartialFeed: options?.onPartialFeed,
   });
 
   return { taste, feed };

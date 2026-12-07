@@ -2,6 +2,20 @@ import { Track } from '../store/useAudioStore';
 import { registerDynamicArtistAvatar, getUniversalStudioArtwork } from '../utils/artworkHelper';
 import { CURATED_TRACKS } from '../data/curatedMusic';
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number = 3500
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export type AccountKind = 'official_artist' | 'music_studio' | 'verified_channel' | 'channel';
 
 export interface ArtistMatch {
@@ -262,7 +276,7 @@ export async function searchYouTubeMusicArtistCandidates(
   const clean = cleanArtistName(query).trim();
   if (!clean || clean.length < 2) return [];
   try {
-    const res = await fetch('https://music.youtube.com/youtubei/v1/search', {
+    const res = await fetchWithTimeout('https://music.youtube.com/youtubei/v1/search', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -274,7 +288,7 @@ export async function searchYouTubeMusicArtistCandidates(
         query: clean,
         params: 'EgWKAQIgAWoKEAkQChADEAUQBA%3D%3D',
       }),
-    });
+    }, 3500);
     if (!res.ok) return [];
     const data = await res.json();
     const candidates: Array<{ score: number; match: ArtistMatch }> = [];
@@ -421,7 +435,7 @@ export async function searchYouTubeMusicAlbums(
   const clean = (query || '').trim();
   if (clean.length < 2) return [];
   try {
-    const res = await fetch('https://music.youtube.com/youtubei/v1/search', {
+    const res = await fetchWithTimeout('https://music.youtube.com/youtubei/v1/search', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -433,7 +447,7 @@ export async function searchYouTubeMusicAlbums(
         query: clean,
         params: 'EgWKAQIYAWoKEAkQChADEAUQBA%3D%3D',
       }),
-    });
+    }, 3500);
     if (!res.ok) return [];
     const data = await res.json();
     const out: ArtistAlbumItem[] = [];
@@ -482,7 +496,7 @@ export async function searchYouTubeMusicSongs(
   const clean = (query || '').trim();
   if (clean.length < 2) return [];
   try {
-    const res = await fetch('https://music.youtube.com/youtubei/v1/search', {
+    const res = await fetchWithTimeout('https://music.youtube.com/youtubei/v1/search', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -494,7 +508,7 @@ export async function searchYouTubeMusicSongs(
         query: clean,
         params: 'EgWKAQIIAWoKEAkQChADEAUQBA%3D%3D',
       }),
-    });
+    }, 3500);
     if (!res.ok) return [];
     const data = await res.json();
     const out: Track[] = [];
@@ -655,7 +669,7 @@ export async function searchYouTubeMusicWithArtist(query: string): Promise<Searc
   }
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 7000);
+  const timeoutId = setTimeout(() => controller.abort(), 4000);
 
   try {
     const [response, ytMusicArtistMatch] = await Promise.all([
@@ -2537,7 +2551,7 @@ export async function fetchYouTubeUpNextRadio(
   if (!vid) return [];
 
   try {
-    const res = await fetch('https://music.youtube.com/youtubei/v1/next', {
+    const res = await fetchWithTimeout('https://music.youtube.com/youtubei/v1/next', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -2559,7 +2573,7 @@ export async function fetchYouTubeUpNextRadio(
         isAudioOnly: true,
         enablePersistentPlaylistPanel: true,
       }),
-    });
+    }, 3500);
 
     if (!res.ok) return [];
     const data = await res.json();

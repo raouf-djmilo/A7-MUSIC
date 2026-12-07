@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getNativeMediaEngine } from '../../../modules/a7-media-engine/src';
 import type { Track } from '../../store/useAudioStore';
 import { cleanArtistName, isFakeArtistChannel } from '../youtubeMusicService';
 import type {
@@ -44,6 +45,42 @@ export function getDeepTasteGraphSync(uid?: string | null): DeepTasteGraph {
   return fresh;
 }
 
+function parseNormalizedGraph(scopeKey: string, raw: string | null): DeepTasteGraph | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as DeepTasteGraph;
+    if (parsed && typeof parsed === 'object' && parsed.artists) {
+      return {
+        scopeKey,
+        artists: parsed.artists || {},
+        adjacentGraph: parsed.adjacentGraph || {},
+        skippedTracks: parsed.skippedTracks || {},
+        recentSearches: Array.isArray(parsed.recentSearches) ? parsed.recentSearches : [],
+        horizonCursor: Number(parsed.horizonCursor) || 0,
+        totalInteractions: Number(parsed.totalInteractions) || 0,
+        updatedAt: Number(parsed.updatedAt) || Date.now(),
+      };
+    }
+  } catch {
+    // Non-fatal parse error
+  }
+  return null;
+}
+
+async function persistGraphPayload(scopeKey: string, graph: DeepTasteGraph): Promise<void> {
+  const json = JSON.stringify(graph);
+  const rust = getNativeMediaEngine();
+  if (rust?.saveTasteGraph) {
+    try {
+      const ok = await rust.saveTasteGraph(scopeKey, json, graph.updatedAt || Date.now());
+      if (ok) return;
+    } catch {
+      // Fallback to AsyncStorage below
+    }
+  }
+  await AsyncStorage.setItem(`${DEEP_TASTE_KEY_PREFIX}${scopeKey}`, json).catch(() => {});
+}
+
 export async function loadDeepTasteGraph(uid?: string | null): Promise<DeepTasteGraph> {
   const scopeKey = resolveScopeKey(uid);
   const cached = memoryGraphCache.get(scopeKey);
@@ -51,24 +88,37 @@ export async function loadDeepTasteGraph(uid?: string | null): Promise<DeepTaste
     return cached;
   }
 
-  try {
-    const raw = await AsyncStorage.getItem(`${DEEP_TASTE_KEY_PREFIX}${scopeKey}`);
-    if (raw) {
-      const parsed = JSON.parse(raw) as DeepTasteGraph;
-      if (parsed && typeof parsed === 'object' && parsed.artists) {
-        const normalized: DeepTasteGraph = {
-          scopeKey,
-          artists: parsed.artists || {},
-          adjacentGraph: parsed.adjacentGraph || {},
-          skippedTracks: parsed.skippedTracks || {},
-          recentSearches: Array.isArray(parsed.recentSearches) ? parsed.recentSearches : [],
-          horizonCursor: Number(parsed.horizonCursor) || 0,
-          totalInteractions: Number(parsed.totalInteractions) || 0,
-          updatedAt: Number(parsed.updatedAt) || Date.now(),
-        };
-        memoryGraphCache.set(scopeKey, normalized);
-        return normalized;
+  const rust = getNativeMediaEngine();
+  if (rust?.getTasteGraph) {
+    try {
+      const rawSql = await rust.getTasteGraph(scopeKey);
+      const fromSql = parseNormalizedGraph(scopeKey, rawSql);
+      if (fromSql) {
+        memoryGraphCache.set(scopeKey, fromSql);
+        return fromSql;
       }
+    } catch {
+      // Fall through to legacy migration read
+    }
+  }
+
+  try {
+    const legacyKey = `${DEEP_TASTE_KEY_PREFIX}${scopeKey}`;
+    const raw = await AsyncStorage.getItem(legacyKey);
+    const normalized = parseNormalizedGraph(scopeKey, raw);
+    if (normalized) {
+      memoryGraphCache.set(scopeKey, normalized);
+      if (rust?.saveTasteGraph) {
+        rust
+          .saveTasteGraph(scopeKey, JSON.stringify(normalized), normalized.updatedAt)
+          .then((saved) => {
+            if (saved) {
+              AsyncStorage.removeItem(legacyKey).catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
+      return normalized;
     }
   } catch {
     // Non-fatal storage read failure
@@ -88,9 +138,7 @@ function schedulePersistGraph(scopeKey: string): void {
     const graph = memoryGraphCache.get(scopeKey);
     if (!graph) return;
     trimGraphInPlace(graph);
-    AsyncStorage.setItem(`${DEEP_TASTE_KEY_PREFIX}${scopeKey}`, JSON.stringify(graph)).catch(
-      () => {}
-    );
+    persistGraphPayload(scopeKey, graph).catch(() => {});
   }, 350);
 
   persistTimers.set(scopeKey, timer);
@@ -290,6 +338,12 @@ export async function clearDeepTasteGraph(uid?: string | null): Promise<void> {
     persistTimers.delete(scopeKey);
   }
   memoryGraphCache.delete(scopeKey);
+  const rust = getNativeMediaEngine();
+  if (rust?.saveTasteGraph) {
+    await rust
+      .saveTasteGraph(scopeKey, JSON.stringify(createEmptyGraph(scopeKey)), Date.now())
+      .catch(() => false);
+  }
   await AsyncStorage.removeItem(`${DEEP_TASTE_KEY_PREFIX}${scopeKey}`).catch(() => {});
 }
 

@@ -24,3 +24,8 @@ dist-ota-check/
 *.keystore
 *.jks
 watch.htm
+
+# Rust Native Core Build Outputs
+native/a7-media-core/target/
+modules/a7-media-engine/ios/Generated/
+modules/a7-media-engine/ios/Frameworks/

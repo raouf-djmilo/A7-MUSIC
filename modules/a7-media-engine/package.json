@@ -1,0 +1,6 @@
+{
+  "name": "a7-media-engine",
+  "version": "1.0.0",
+  "description": "High-performance Rust media download, inspection, tagging, waveform/loudness analysis, SQLite library, and localhost streaming proxy Expo module for A7 MUSIC iOS.",
+  "main": "src/index.ts"
+}

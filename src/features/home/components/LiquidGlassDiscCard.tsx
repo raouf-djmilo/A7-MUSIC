@@ -14,11 +14,11 @@ import Animated, {
   withSpring,
   interpolate,
 } from 'react-native-reanimated';
-import { Image } from 'expo-image';
 
 import { useTheme } from '../../../theme/ThemeContext';
 import { useAudioStore } from '../../../store/useAudioStore';
 import { LiquidGlassSurface } from '../../../components/LiquidGlassSurface';
+import { CachedArtwork } from '../../music/components/CachedArtwork';
 import { getUniversalStudioArtworkSource } from '../../../utils/artworkHelper';
 import { getTrackAtmosphericTint } from '../../../services/atmosphericColorEngine';
 import { cleanArtistName } from '../../../services/youtubeMusicService';
@@ -229,16 +229,22 @@ export const LiquidGlassDiscCard: React.FC<LiquidGlassDiscCardProps> = React.mem
                 },
               ]}
             >
-              <Image
+              <CachedArtwork
+                uri={track?.thumbnail}
                 source={artworkSources}
+                title={titleStr || track?.title}
+                artist={artistStr || track?.artist}
+                videoId={track?.videoId}
+                mediaType="track"
                 style={StyleSheet.absoluteFill}
+                borderRadius={coverRadius}
                 contentFit="cover"
-                contentPosition="center"
+                isDark={isDark}
                 priority={isCenter ? 'high' : 'low'}
                 allowDownscaling={!isCenter}
-                cachePolicy="memory-disk"
                 recyclingKey={`art-${track?.videoId || cardVirtualPos}`}
                 transition={0}
+                fallbackIconSize={Math.max(24, Math.round(coverSize * 0.22))}
               />
 
               <Animated.View

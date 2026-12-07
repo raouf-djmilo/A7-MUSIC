@@ -12,6 +12,7 @@ import {
   takeFromWarmBufferSync,
 } from '../../../services/infiniteRecommendationEngine';
 import {
+  buildInstantLocalDashboardFeed,
   getDashboardFeedCache,
   getDashboardFeedCacheSync,
   getHomeDashboardFeed,
@@ -227,6 +228,8 @@ export const useHomeRadioQueue = () => {
   const [dashboardFeed, setDashboardFeed] = useState<HomeDashboardFeed | null>(() =>
     getDashboardFeedCacheSync(user?.id || 'guest', 'all')
   );
+  const dashboardFeedRef = useRef<HomeDashboardFeed | null>(dashboardFeed);
+  dashboardFeedRef.current = dashboardFeed;
   const [refreshing, setRefreshing] = useState(false);
 
   const isFetchingRightRef = useRef(false);
@@ -257,19 +260,17 @@ export const useHomeRadioQueue = () => {
       const scopeKey = scopeUid || 'guest';
 
       try {
-        await useAudioStore.getState().hydrateStartupStorage(scopeUid).catch(() => {});
-
-        const storeState = useAudioStore.getState();
-        const sessionSeedTracks = buildInitialHomeQueue(
-          storeState.currentTrack,
-          storeState.history,
-          storeState.queue,
-          storeState.lastListeningSession
-        );
-
         const onlineNow = useNetworkStore.getState().isOnline;
         if (!onlineNow) {
+          await useAudioStore.getState().hydrateStartupStorage(scopeUid).catch(() => {});
           await useDownloadStore.getState().loadManifest().catch(() => {});
+          const storeState = useAudioStore.getState();
+          const sessionSeedTracks = buildInitialHomeQueue(
+            storeState.currentTrack,
+            storeState.history,
+            storeState.queue,
+            storeState.lastListeningSession
+          );
           const localHomeTracks = mapDownloadedToHomeTracks(
             useDownloadStore.getState().downloadedTracks
           );
@@ -280,6 +281,22 @@ export const useHomeRadioQueue = () => {
 
           if (cachedDash) {
             setDashboardFeed(cachedDash);
+          } else if (!dashboardFeedRef.current) {
+            const likedObjects = storeState.activeUserId
+              ? storeState.savedLibraryTracks
+              : storeState.guestLikedTracks;
+            const localSeed = buildInstantLocalDashboardFeed({
+              uid: scopeUid,
+              mood: targetMood,
+              activeTrack: storeState.currentTrack,
+              history: storeState.history,
+              likedTrackIds: storeState.likedTrackIds,
+              likedTracks: likedObjects,
+              followedArtists: storeState.followedArtists,
+              youtubeTaste: youtubeProfileRef.current,
+              seedTracks: [...localHomeTracks, ...sessionSeedTracks, ...(cachedTracks || [])],
+            });
+            if (localSeed) setDashboardFeed(localSeed);
           }
 
           setDeck((prev) => {
@@ -307,15 +324,50 @@ export const useHomeRadioQueue = () => {
           return;
         }
 
-        // Phase 1: Single atomic local-cache + session commit (instant, zero card hopping)
-        if (!options?.forceRefresh) {
-          const [cachedTracks, cachedDash] = await Promise.all([
-            getCachedInfiniteRadio().catch(() => null),
-            getDashboardFeedCache(scopeKey, targetMood).catch(() => null),
-          ]);
+        // Phase 1: Parallel zero-block local cache + startup storage hydration (never serialize behind storage)
+        const [cachedTracks, cachedDash, learned] = await Promise.all([
+          !options?.forceRefresh ? getCachedInfiniteRadio().catch(() => null) : Promise.resolve(null),
+          !options?.forceRefresh
+            ? getDashboardFeedCache(scopeKey, targetMood).catch(() => null)
+            : Promise.resolve(null),
+          getLearnedTasteProfile().catch(() => null),
+          useAudioStore.getState().hydrateStartupStorage(scopeUid).catch(() => {}),
+        ]);
 
+        const storeState = useAudioStore.getState();
+        const sessionSeedTracks = buildInitialHomeQueue(
+          storeState.currentTrack,
+          storeState.history,
+          storeState.queue,
+          storeState.lastListeningSession
+        );
+        const likedObjects = storeState.activeUserId
+          ? storeState.savedLibraryTracks
+          : storeState.guestLikedTracks;
+
+        if (!options?.forceRefresh) {
           if (cachedDash) {
-            setDashboardFeed(cachedDash);
+            startTransition(() => {
+              setDashboardFeed(cachedDash);
+            });
+          } else if (!dashboardFeedRef.current) {
+            const instantBootstrap = buildInstantLocalDashboardFeed({
+              uid: scopeUid,
+              mood: targetMood,
+              activeTrack: storeState.currentTrack,
+              history: storeState.history,
+              likedTrackIds: storeState.likedTrackIds,
+              likedTracks: likedObjects,
+              followedArtists: storeState.followedArtists,
+              youtubeTaste: youtubeProfileRef.current,
+              seedTracks: [...(cachedTracks || []), ...sessionSeedTracks],
+              learnedArtistScores: learned?.artistScores,
+            });
+            if (instantBootstrap) {
+              startTransition(() => {
+                setDashboardFeed(instantBootstrap);
+              });
+            }
           }
 
           const combinedLocalPool = [
@@ -323,23 +375,36 @@ export const useHomeRadioQueue = () => {
             ...(cachedTracks || []),
           ];
 
-          setDeck((prev) => {
-            const next = mergeDeckPreservingCoordinates(prev, combinedLocalPool, {
-              activeTrack: storeState.currentTrack,
-              focusedTrackId: focusedTrackIdRef.current,
-              sessionSeedTracks,
-              historySeeds: storeState.history,
-              forceRefresh: false,
+          if (combinedLocalPool.length > 0 || sessionSeedTracks.length > 0) {
+            setDeck((prev) => {
+              const next = mergeDeckPreservingCoordinates(prev, combinedLocalPool, {
+                activeTrack: storeState.currentTrack,
+                focusedTrackId: focusedTrackIdRef.current,
+                sessionSeedTracks,
+                historySeeds: storeState.history,
+                forceRefresh: false,
+              });
+              return areDecksEqual(prev, next) ? prev : next;
             });
-            return areDecksEqual(prev, next) ? prev : next;
-          });
+          }
         }
 
-        // Phase 2: Fresh/TTL-aware dashboard fetch (uses cached TTL unless forceRefresh)
-        const learned = await getLearnedTasteProfile().catch(() => null);
-        const likedObjects = storeState.activeUserId
-          ? storeState.savedLibraryTracks
-          : storeState.guestLikedTracks;
+        // Phase 2: Fresh/TTL-aware dashboard fetch (streams sections progressively & preserves visible SWR data)
+        const mergeProgressiveFeed = (
+          prev: HomeDashboardFeed | null,
+          incoming: HomeDashboardFeed
+        ): HomeDashboardFeed => {
+          if (!prev || options?.forceRefresh) return incoming;
+          return {
+            ...incoming,
+            heroTracks: incoming.heroTracks.length > 0 ? incoming.heroTracks : prev.heroTracks,
+            quickPicks: incoming.quickPicks.length > 0 ? incoming.quickPicks : prev.quickPicks,
+            forYouMixes: incoming.forYouMixes.length > 0 ? incoming.forYouMixes : prev.forYouMixes,
+            albums: incoming.albums.length > 0 ? incoming.albums : prev.albums,
+            exploreTracks:
+              incoming.exploreTracks.length > 0 ? incoming.exploreTracks : prev.exploreTracks,
+          };
+        };
 
         const { feed } = await getHomeDashboardFeed(
           {
@@ -356,11 +421,16 @@ export const useHomeRadioQueue = () => {
             activeTrack: storeState.currentTrack,
             forceRefresh: options?.forceRefresh,
             learnedArtistScores: learned?.artistScores,
+            onPartialFeed: (partial) => {
+              startTransition(() => {
+                setDashboardFeed((prev) => mergeProgressiveFeed(prev, partial));
+              });
+            },
           }
         );
 
         startTransition(() => {
-          setDashboardFeed(feed);
+          setDashboardFeed((prev) => mergeProgressiveFeed(prev, feed));
         });
 
         const fresh = feed.heroTracks || [];
@@ -400,6 +470,76 @@ export const useHomeRadioQueue = () => {
     },
     []
   );
+
+  // Immediate Stale-While-Revalidate hydration from Rust SQLite WAL before authLoading settles
+  useEffect(() => {
+    let alive = true;
+    const candidateScope =
+      userRef.current?.id || useAudioStore.getState().activeUserId || 'guest';
+
+    Promise.all([
+      getDashboardFeedCache(candidateScope, selectedMoodRef.current).catch(() => null),
+      getCachedInfiniteRadio().catch(() => null),
+    ])
+      .then(([resolvedDash, cachedTracks]) => {
+        if (!alive) return;
+        const storeState = useAudioStore.getState();
+        const sessionSeedTracks = buildInitialHomeQueue(
+          storeState.currentTrack,
+          storeState.history,
+          storeState.queue,
+          storeState.lastListeningSession
+        );
+
+        if (resolvedDash && !dashboardFeedRef.current) {
+          startTransition(() => {
+            setDashboardFeed(resolvedDash);
+          });
+        } else if (!resolvedDash && !dashboardFeedRef.current) {
+          const likedObjects = storeState.activeUserId
+            ? storeState.savedLibraryTracks
+            : storeState.guestLikedTracks;
+          const instant = buildInstantLocalDashboardFeed({
+            uid: candidateScope === 'guest' ? null : candidateScope,
+            mood: selectedMoodRef.current,
+            activeTrack: storeState.currentTrack,
+            history: storeState.history,
+            likedTrackIds: storeState.likedTrackIds,
+            likedTracks: likedObjects,
+            followedArtists: storeState.followedArtists,
+            youtubeTaste: youtubeProfileRef.current,
+            seedTracks: [...(cachedTracks || []), ...sessionSeedTracks, ...deckRef.current.tracks],
+          });
+          if (instant) {
+            startTransition(() => {
+              setDashboardFeed(instant);
+            });
+          }
+        }
+
+        const combinedPool = [
+          ...(resolvedDash?.heroTracks || []),
+          ...(cachedTracks || []),
+        ];
+        if (combinedPool.length > 0) {
+          setDeck((prev) => {
+            const next = mergeDeckPreservingCoordinates(prev, combinedPool, {
+              activeTrack: storeState.currentTrack,
+              focusedTrackId: focusedTrackIdRef.current,
+              sessionSeedTracks,
+              historySeeds: storeState.history,
+              forceRefresh: false,
+            });
+            return areDecksEqual(prev, next) ? prev : next;
+          });
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // Wait for Auth initial hydration before running initial load (prevents guest->user double-flash)
   useEffect(() => {
