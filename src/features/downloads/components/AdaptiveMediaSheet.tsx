@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Modal,
   Platform,
@@ -15,10 +15,10 @@ import { BlurView } from 'expo-blur';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { LiquidGlassSegmentedControl } from '../../../components/liquidGlass/LiquidGlassSegmentedControl';
 import type { DownloadMediaMode } from '../../../services/downloadService';
 import type { LibraryPalette } from '../../library/types/library.types';
 import { getPlatformMeta } from '../core/platformMetadata';
+import { buildDownloadGlassTokens } from '../theme/downloadGlassTokens';
 import type {
   ResolvedLinkMedia,
   SaveDestination,
@@ -48,22 +48,21 @@ function formatDurationMs(ms: number): string {
 }
 
 /**
- * Adaptive Liquid Glass Quality Sheet:
- * - Music-only links (Spotify / YouTube Music): Automatically hides video controls and presents
- *   a single 1-tap Studio Master Raw Audio download directly into the Music (Audio) section.
- * - Video links (YouTube / TikTok / X / Pinterest): Displays all available video qualities
- *   (iOS-first H.264/HEVC MP4), Save Destination toggle (A7 Library / iPhone Photos / Both),
- *   plus a Raw Audio Only extraction tab that always auto-picks the highest raw audio bitrate.
+ * Minimalist Apple Liquid Glass Download Sheet (Light & Dark Mode calibrated):
+ * - Zero verbose paragraphs: cover art, single-line title, platform badge
+ * - Compact icon-only Video / Audio toggle (automatically hidden for audio-only links)
+ * - Compact 3-way Save Destination bar for video (Photos • Files • Both)
+ * - Direct .m4a + official cover art save into A7 Music Library for audio
  */
 export const AdaptiveMediaSheet: React.FC<AdaptiveMediaSheetProps> = React.memo(
-  ({ visible, media, isDark, isAr, palette, onClose, onConfirmDownload }) => {
+  ({ visible, media, isDark, isAr, onClose, onConfirmDownload }) => {
     const insets = useSafeAreaInsets();
     const { width, height } = useWindowDimensions();
     const isLandscape = width > height;
 
     const [activeModeTab, setActiveModeTab] = useState<'video' | 'audio'>('video');
     const [selectedVideoId, setSelectedVideoId] = useState<string>('');
-    const [saveDestination, setSaveDestination] = useState<SaveDestination>('library');
+    const [saveDestination, setSaveDestination] = useState<SaveDestination>('photos');
 
     useEffect(() => {
       if (!media) return;
@@ -74,15 +73,24 @@ export const AdaptiveMediaSheet: React.FC<AdaptiveMediaSheetProps> = React.memo(
       } else {
         setActiveModeTab('video');
         setSelectedVideoId(media.videoVariants[0]?.id || '');
-        setSaveDestination('library');
+        setSaveDestination('photos');
       }
     }, [media]);
+
+    const platformMeta = useMemo(
+      () => getPlatformMeta(media?.platform),
+      [media?.platform]
+    );
+
+    const glass = useMemo(
+      () => buildDownloadGlassTokens(isDark, media?.platform, platformMeta?.accentColor),
+      [isDark, media?.platform, platformMeta?.accentColor]
+    );
 
     if (!visible || !media) return null;
 
     const isMusicOnly = media.contentKind === 'music_only' || media.videoVariants.length === 0;
-    const platformMeta = getPlatformMeta(media.platform);
-    const accent = platformMeta?.accentColor || palette.accent;
+    const isAudioSelected = isMusicOnly || activeModeTab === 'audio';
     const rowDirection = isAr ? 'row-reverse' : 'row';
     const textAlign = isAr ? 'right' : 'left';
     const writingDirection = isAr ? 'rtl' : 'ltr';
@@ -92,12 +100,12 @@ export const AdaptiveMediaSheet: React.FC<AdaptiveMediaSheetProps> = React.memo(
 
     const handleConfirm = () => {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-      if (isMusicOnly || activeModeTab === 'audio') {
+      if (isAudioSelected) {
         onConfirmDownload({
           media,
           mode: 'audio',
           selectedVideoVariant: null,
-          saveDestination: saveDestination === 'files' ? 'files' : 'library',
+          saveDestination: 'library',
         });
       } else {
         onConfirmDownload({
@@ -109,50 +117,27 @@ export const AdaptiveMediaSheet: React.FC<AdaptiveMediaSheetProps> = React.memo(
       }
     };
 
-    const destinationOptions: Array<{
+    const videoDestinations: Array<{
       id: SaveDestination;
       label: string;
       icon: keyof typeof Ionicons.glyphMap;
     }> = [
-      { id: 'library', label: isAr ? 'مكتبة A7' : 'A7 Library', icon: 'albums-outline' },
-      { id: 'photos', label: isAr ? 'معرض الصور' : 'Photos', icon: 'images-outline' },
+      { id: 'photos', label: isAr ? 'الصور' : 'Photos', icon: 'images-outline' },
       { id: 'files', label: isAr ? 'الملفات' : 'Files', icon: 'folder-outline' },
-      { id: 'both', label: isAr ? 'المكتبة + الصور' : 'Library + Photos', icon: 'checkmark-done-outline' },
+      { id: 'both', label: isAr ? 'كلاهما' : 'Both', icon: 'layers-outline' },
     ];
 
-    const audioDestinationOptions: Array<{
-      id: SaveDestination;
-      label: string;
-      icon: keyof typeof Ionicons.glyphMap;
-    }> = [
-      { id: 'library', label: isAr ? 'مكتبة A7' : 'A7 Library', icon: 'musical-notes-outline' },
-      { id: 'files', label: isAr ? 'حفظ في الملفات' : 'Save to Files', icon: 'folder-outline' },
-    ];
+    const audioFormatChip = media.bestAudio?.bitrateKbps
+      ? `M4A • ${media.bestAudio.bitrateKbps} kbps`
+      : 'M4A • AAC';
 
-    const primaryCtaLabel =
-      isMusicOnly || activeModeTab === 'audio'
-        ? saveDestination === 'files'
-          ? isAr
-            ? 'حفظ الصوت الخام في الملفات'
-            : 'Save Raw Audio to Files'
-          : isAr
-            ? 'تحميل بأعلى جودة صوت خام'
-            : 'Download Highest Raw Audio'
-        : saveDestination === 'photos'
-          ? isAr
-            ? `حفظ في معرض الصور (${selectedVideoVariant?.shortLabel || 'HD'})`
-            : `Save to iPhone Photos (${selectedVideoVariant?.shortLabel || 'HD'})`
-          : saveDestination === 'files'
-            ? isAr
-              ? `حفظ في تطبيق الملفات (${selectedVideoVariant?.shortLabel || 'HD'})`
-              : `Save to Files (${selectedVideoVariant?.shortLabel || 'HD'})`
-            : saveDestination === 'both'
-              ? isAr
-                ? `تحميل وحفظ في الصور (${selectedVideoVariant?.shortLabel || 'HD'})`
-                : `Download & Save to Photos (${selectedVideoVariant?.shortLabel || 'HD'})`
-              : isAr
-                ? `تحميل الفيديو (${selectedVideoVariant?.shortLabel || 'HD'})`
-                : `Download Video (${selectedVideoVariant?.shortLabel || 'HD'})`;
+    const primaryButtonLabel = isAudioSelected
+      ? isAr
+        ? 'تحميل الصوت'
+        : 'Download Audio'
+      : isAr
+        ? `تحميل ${selectedVideoVariant?.shortLabel || 'HD'}`
+        : `Download ${selectedVideoVariant?.shortLabel || 'HD'}`;
 
     return (
       <Modal
@@ -162,57 +147,49 @@ export const AdaptiveMediaSheet: React.FC<AdaptiveMediaSheetProps> = React.memo(
         supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
         onRequestClose={onClose}
       >
-        <Pressable style={styles.backdrop} onPress={onClose}>
+        <Pressable
+          style={[styles.backdrop, { backgroundColor: glass.backdropScrim }]}
+          onPress={onClose}
+        >
           <Pressable
             onPress={(e) => e.stopPropagation()}
             style={[
               styles.sheet,
               {
-                maxWidth: isLandscape ? 490 : undefined,
-                width: isLandscape ? '88%' : '100%',
-                alignSelf: isLandscape ? 'center' : 'stretch',
-                maxHeight: Math.min(height * 0.86, 680),
-                borderColor: palette.glassBorder,
-                paddingBottom: Math.max(insets.bottom, 16) + 8,
+                maxWidth: isLandscape ? 460 : 420,
+                width: '100%',
+                alignSelf: 'center',
+                borderColor: glass.sheetBorder,
+                paddingTop: 18,
+                paddingBottom: 18,
               },
             ]}
           >
             <BlurView
-              intensity={Platform.OS === 'ios' ? 78 : 42}
-              tint={isDark ? 'systemMaterialDark' : 'systemMaterialLight'}
+              intensity={glass.blurIntensity}
+              tint={glass.blurTint}
               style={StyleSheet.absoluteFill}
             />
             <View
               style={[
                 StyleSheet.absoluteFill,
-                {
-                  backgroundColor: isDark
-                    ? 'rgba(16, 18, 26, 0.78)'
-                    : 'rgba(255, 255, 255, 0.88)',
-                },
+                { backgroundColor: glass.sheetFill },
               ]}
             />
-
-            {/* Drag Handle */}
-            <View style={styles.handleWrap}>
-              <View style={[styles.handleBar, { backgroundColor: palette.hairline }]} />
-            </View>
-
-            {/* Media Preview Header */}
+            {/* Specular Liquid Glass Top Edge */}
             <View
-              style={[
-                styles.previewHeader,
-                { flexDirection: rowDirection, borderBottomColor: palette.hairline },
-              ]}
-            >
+              pointerEvents="none"
+              style={[styles.topSpecularLine, { backgroundColor: glass.sheetTopHighlight }]}
+            />
+
+            {/* Compact Media Preview Row (Cover + 1-Line Title + Platform Badge) */}
+            <View style={[styles.headerRow, { flexDirection: rowDirection }]}>
               <View
                 style={[
-                  styles.thumbWrap,
+                  styles.coverWrap,
                   {
-                    width: isMusicOnly ? 64 : 74,
-                    height: isMusicOnly ? 64 : 56,
-                    borderColor: palette.hairline,
-                    backgroundColor: palette.surfaceSubtle,
+                    backgroundColor: glass.controlBg,
+                    borderColor: glass.controlBorder,
                   },
                 ]}
               >
@@ -224,54 +201,56 @@ export const AdaptiveMediaSheet: React.FC<AdaptiveMediaSheetProps> = React.memo(
                   />
                 ) : (
                   <Ionicons
-                    name={isMusicOnly ? 'musical-notes' : 'videocam'}
-                    size={26}
-                    color={palette.textMuted}
+                    name={isAudioSelected ? 'musical-notes' : 'videocam'}
+                    size={24}
+                    color={glass.textMuted}
                   />
                 )}
               </View>
 
               <View style={styles.metaCol}>
-                <View style={[styles.badgeRow, { flexDirection: rowDirection }]}>
-                  <View style={[styles.sourcePill, { backgroundColor: `${accent}22` }]}>
+                <View style={[styles.badgeLine, { flexDirection: rowDirection }]}>
+                  <View
+                    style={[
+                      styles.platformPill,
+                      {
+                        backgroundColor: glass.accentSoft,
+                        borderColor: `${glass.accent}40`,
+                      },
+                    ]}
+                  >
                     <Ionicons
                       name={(platformMeta?.icon as keyof typeof Ionicons.glyphMap) || 'link'}
                       size={11}
-                      color={accent}
+                      color={glass.accent}
                     />
-                    <Text style={[styles.sourcePillTxt, { color: accent }]}>
+                    <Text style={[styles.platformPillTxt, { color: glass.accent }]}>
                       {isAr ? platformMeta?.nameAr || media.platform : platformMeta?.name || media.platform}
                     </Text>
                   </View>
 
-                  <View style={[styles.kindPill, { backgroundColor: palette.surfaceSubtle }]}>
-                    <Text style={[styles.kindPillTxt, { color: palette.textSecondary }]}>
-                      {isMusicOnly
-                        ? isAr
-                          ? 'موسيقى خام'
-                          : 'Music Only'
-                        : isAr
-                          ? 'فيديو + صوت'
-                          : 'Video & Audio'}
-                    </Text>
-                  </View>
-
                   {media.durationMs > 0 && (
-                    <Text style={[styles.durationTxt, { color: palette.textMuted }]}>
+                    <Text style={[styles.durationTxt, { color: glass.textMuted }]}>
                       {formatDurationMs(media.durationMs)}
                     </Text>
                   )}
                 </View>
 
                 <Text
-                  style={[styles.mediaTitle, { color: palette.textPrimary, textAlign, writingDirection }]}
-                  numberOfLines={2}
+                  style={[
+                    styles.title,
+                    { color: glass.textPrimary, textAlign, writingDirection },
+                  ]}
+                  numberOfLines={1}
                 >
                   {media.title}
                 </Text>
 
                 <Text
-                  style={[styles.mediaArtist, { color: palette.textSecondary, textAlign, writingDirection }]}
+                  style={[
+                    styles.artist,
+                    { color: glass.textSecondary, textAlign, writingDirection },
+                  ]}
                   numberOfLines={1}
                 >
                   {media.artist}
@@ -281,318 +260,234 @@ export const AdaptiveMediaSheet: React.FC<AdaptiveMediaSheetProps> = React.memo(
               <TouchableOpacity
                 onPress={onClose}
                 hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                style={[styles.closeBtn, { backgroundColor: palette.surfaceSubtle }]}
+                style={[styles.closeBtn, { backgroundColor: glass.closeBg }]}
               >
-                <Ionicons name="close" size={17} color={palette.textSecondary} />
+                <Ionicons name="close" size={16} color={glass.textSecondary} />
               </TouchableOpacity>
             </View>
 
-            <ScrollView
-              showsVerticalScrollIndicator={false}
-              contentContainerStyle={styles.scrollBody}
-            >
-              {/* Mode Switcher — ONLY shown when video is available (hidden for Spotify / YT Music) */}
-              {!isMusicOnly && media.bestAudio && (
-                <View style={styles.modeSwitchWrap}>
-                  <LiquidGlassSegmentedControl
-                    options={[
-                      isAr ? 'فيديو (جميع الجودات)' : 'Video (All Qualities)',
-                      isAr ? 'صوت خام فقط' : 'Raw Audio Only',
+            {/* Controls Stack */}
+            <View style={styles.controlsStack}>
+              {/* Icon-Only Mode Toggle ([ 📹 | ♫ ]) — hidden automatically for Music-Only links */}
+              {!isMusicOnly && media.bestAudio ? (
+                <View style={styles.modeToggleRow}>
+                  <View
+                    style={[
+                      styles.modePillTrack,
+                      {
+                        backgroundColor: glass.pillTrackBg,
+                        borderColor: glass.pillTrackBorder,
+                      },
                     ]}
-                    selectedIndex={activeModeTab === 'video' ? 0 : 1}
-                    onChange={(idx) => setActiveModeTab(idx === 0 ? 'video' : 'audio')}
-                    height={40}
-                  />
+                  >
+                    <TouchableOpacity
+                      activeOpacity={0.82}
+                      onPress={() => {
+                        if (activeModeTab !== 'video') {
+                          Haptics.selectionAsync().catch(() => {});
+                          setActiveModeTab('video');
+                          setSaveDestination((prev) => (prev === 'library' ? 'photos' : prev));
+                        }
+                      }}
+                      style={[
+                        styles.modeIconTab,
+                        activeModeTab === 'video' && [
+                          styles.modeIconTabActive,
+                          {
+                            backgroundColor: glass.pillActiveBg,
+                            borderColor: glass.pillActiveBorder,
+                          },
+                        ],
+                      ]}
+                      accessibilityLabel="Video"
+                    >
+                      <Ionicons
+                        name="videocam"
+                        size={18}
+                        color={activeModeTab === 'video' ? glass.textPrimary : glass.textMuted}
+                      />
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      activeOpacity={0.82}
+                      onPress={() => {
+                        if (activeModeTab !== 'audio') {
+                          Haptics.selectionAsync().catch(() => {});
+                          setActiveModeTab('audio');
+                        }
+                      }}
+                      style={[
+                        styles.modeIconTab,
+                        activeModeTab === 'audio' && [
+                          styles.modeIconTabActive,
+                          {
+                            backgroundColor: glass.pillActiveBg,
+                            borderColor: glass.pillActiveBorder,
+                          },
+                        ],
+                      ]}
+                      accessibilityLabel="Audio"
+                    >
+                      <Ionicons
+                        name="musical-notes"
+                        size={18}
+                        color={activeModeTab === 'audio' ? glass.textPrimary : glass.textMuted}
+                      />
+                    </TouchableOpacity>
+                  </View>
+
+                  <View
+                    style={[
+                      styles.formatTag,
+                      {
+                        backgroundColor: glass.controlBg,
+                        borderColor: glass.controlBorder,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.formatTagTxt, { color: glass.textSecondary }]}>
+                      {activeModeTab === 'video'
+                        ? selectedVideoVariant?.shortLabel || 'HD MP4'
+                        : audioFormatChip}
+                    </Text>
+                  </View>
+                </View>
+              ) : (
+                /* Music-Only compact badge row */
+                <View style={[styles.musicOnlyBar, { flexDirection: rowDirection }]}>
+                  <View
+                    style={[
+                      styles.formatTag,
+                      {
+                        backgroundColor: glass.accentSoft,
+                        borderColor: `${glass.accent}35`,
+                      },
+                    ]}
+                  >
+                    <Ionicons name="musical-notes" size={13} color={glass.accent} />
+                    <Text style={[styles.formatTagTxt, { color: glass.accent }]}>
+                      {audioFormatChip}
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.formatTag,
+                      {
+                        backgroundColor: glass.controlBg,
+                        borderColor: glass.controlBorder,
+                      },
+                    ]}
+                  >
+                    <Ionicons name="albums-outline" size={12} color={glass.textSecondary} />
+                    <Text style={[styles.formatTagTxt, { color: glass.textSecondary }]}>
+                      {isAr ? 'مكتبة A7' : 'A7 Library'}
+                    </Text>
+                  </View>
                 </View>
               )}
 
-              {/* VIDEO MODE: All Available Qualities + Destination */}
-              {!isMusicOnly && activeModeTab === 'video' ? (
-                <>
-                  <Text
-                    style={[
-                      styles.sectionLabel,
-                      { color: palette.textSecondary, textAlign, writingDirection },
-                    ]}
-                  >
-                    {isAr ? 'اختر جودة الفيديو المتاحة' : 'Select Available Video Quality'}
-                  </Text>
-
-                  <View style={styles.variantsList}>
-                    {media.videoVariants.map((variant) => {
-                      const isSelected = selectedVideoVariant?.id === variant.id;
-                      const codecLabel =
-                        variant.codec === 'hevc'
-                          ? 'HEVC MP4'
-                          : variant.codec === 'h264' || variant.codec === 'mp4'
-                            ? 'H.264 MP4'
-                            : variant.codec.toUpperCase();
-
-                      return (
-                        <TouchableOpacity
-                          key={variant.id}
-                          activeOpacity={0.78}
-                          onPress={() => {
-                            Haptics.selectionAsync().catch(() => {});
-                            setSelectedVideoId(variant.id);
-                          }}
-                          style={[
-                            styles.variantRow,
-                            {
-                              flexDirection: rowDirection,
-                              backgroundColor: isSelected
-                                ? palette.accentSoft
-                                : palette.surfaceSubtle,
-                              borderColor: isSelected ? palette.accent : palette.hairline,
-                            },
-                          ]}
-                        >
-                          <View
-                            style={[
-                              styles.resBadge,
-                              {
-                                backgroundColor: isSelected
-                                  ? palette.accent
-                                  : isDark
-                                    ? 'rgba(255,255,255,0.10)'
-                                    : 'rgba(15,23,42,0.08)',
-                              },
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.resBadgeTxt,
-                                { color: isSelected ? '#FFFFFF' : palette.textPrimary },
-                              ]}
-                            >
-                              {variant.shortLabel}
-                            </Text>
-                          </View>
-
-                          <View style={styles.variantInfoCol}>
-                            <Text
-                              style={[
-                                styles.variantTitle,
-                                { color: palette.textPrimary, textAlign, writingDirection },
-                              ]}
-                              numberOfLines={1}
-                            >
-                              {variant.label}
-                            </Text>
-                            <Text
-                              style={[
-                                styles.variantSub,
-                                { color: palette.textSecondary, textAlign, writingDirection },
-                              ]}
-                              numberOfLines={1}
-                            >
-                              {[
-                                codecLabel,
-                                variant.fileSizeLabel,
-                                variant.badge,
-                              ]
-                                .filter(Boolean)
-                                .join(' • ')}
-                            </Text>
-                          </View>
-
-                          <Ionicons
-                            name={isSelected ? 'checkmark-circle' : 'ellipse-outline'}
-                            size={21}
-                            color={isSelected ? palette.accent : palette.textMuted}
-                          />
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-
-                  {/* Save Destination Picker */}
-                  <Text
-                    style={[
-                      styles.sectionLabel,
-                      {
-                        color: palette.textSecondary,
-                        textAlign,
-                        writingDirection,
-                        marginTop: 14,
-                      },
-                    ]}
-                  >
-                    {isAr ? 'مكان الحفظ' : 'Save Destination'}
-                  </Text>
-
-                  <View style={[styles.destGrid, { flexDirection: rowDirection }]}>
-                    {destinationOptions.map((opt) => {
-                      const active = saveDestination === opt.id;
-                      return (
-                        <TouchableOpacity
-                          key={opt.id}
-                          activeOpacity={0.78}
-                          onPress={() => {
-                            Haptics.selectionAsync().catch(() => {});
-                            setSaveDestination(opt.id);
-                          }}
-                          style={[
-                            styles.destChip,
-                            {
-                              flexDirection: rowDirection,
-                              backgroundColor: active
-                                ? palette.accentSoft
-                                : palette.surfaceSubtle,
-                              borderColor: active ? palette.accent : palette.hairline,
-                            },
-                          ]}
-                        >
-                          <Ionicons
-                            name={opt.icon}
-                            size={15}
-                            color={active ? palette.accent : palette.textSecondary}
-                          />
-                          <Text
-                            style={[
-                              styles.destChipTxt,
-                              { color: active ? palette.accent : palette.textPrimary },
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {opt.label}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                </>
-              ) : (
-                /* MUSIC / RAW AUDIO MODE: Auto-Highest Raw Studio Master */
-                <>
-                  <View
-                    style={[
-                      styles.masterAudioCard,
-                      {
-                        backgroundColor: palette.accentSoft,
-                        borderColor: `${palette.accent}55`,
-                      },
-                    ]}
-                  >
-                    <View style={[styles.masterTopRow, { flexDirection: rowDirection }]}>
-                      <View style={[styles.masterIconCircle, { backgroundColor: palette.accent }]}>
-                        <Ionicons name="sparkles" size={18} color="#FFFFFF" />
-                      </View>
-                      <View style={{ flex: 1 }}>
+              {/* Compact Video Quality Chips (only when Video mode & >1 resolution available) */}
+              {!isAudioSelected && media.videoVariants.length > 1 && (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={[
+                    styles.qualityRow,
+                    isAr && { flexDirection: 'row-reverse' },
+                  ]}
+                >
+                  {media.videoVariants.slice(0, 5).map((variant) => {
+                    const selected = selectedVideoVariant?.id === variant.id;
+                    return (
+                      <TouchableOpacity
+                        key={variant.id}
+                        activeOpacity={0.78}
+                        onPress={() => {
+                          Haptics.selectionAsync().catch(() => {});
+                          setSelectedVideoId(variant.id);
+                        }}
+                        style={[
+                          styles.qualityChip,
+                          {
+                            backgroundColor: selected ? glass.accentSoft : glass.controlBg,
+                            borderColor: selected ? glass.accent : glass.controlBorder,
+                          },
+                        ]}
+                      >
                         <Text
                           style={[
-                            styles.masterTitle,
-                            { color: palette.textPrimary, textAlign, writingDirection },
+                            styles.qualityChipTxt,
+                            { color: selected ? glass.accent : glass.textSecondary },
                           ]}
                         >
-                          {isAr ? 'أعلى جودة صوت خام تلقائياً' : 'Highest Raw Quality Auto-Selected'}
+                          {variant.shortLabel}
                         </Text>
-                        <Text
-                          style={[
-                            styles.masterQualityBadge,
-                            { color: palette.accent, textAlign, writingDirection },
-                          ]}
-                        >
-                          {media.bestAudio?.label || 'Raw M4A • Studio Master'}
-                        </Text>
-                      </View>
-                    </View>
-
-                    <Text
-                      style={[
-                        styles.masterNote,
-                        { color: palette.textSecondary, textAlign, writingDirection },
-                      ]}
-                    >
-                      {saveDestination === 'files'
-                        ? isAr
-                          ? 'سيتم حفظ ملف الصوت الخام بصيغته الأصلية مباشرة عبر نافذة تطبيق الملفات على هاتفك.'
-                          : 'Exports the original raw audio file directly to your iPhone Files app or iCloud Drive.'
-                        : isAr
-                          ? 'يُحفظ المسار بصيغته الخام الأصلية بدون إعادة ضغط MP3، مع الغلاف والبيانات الوصفية مباشرة داخل قسم الموسيقى المحمّلة.'
-                          : 'Saved directly in its original raw stream with zero lossy MP3 re-encoding, complete with HD artwork and tags inside Downloaded Music.'}
-                    </Text>
-                  </View>
-
-                  <Text
-                    style={[
-                      styles.sectionLabel,
-                      {
-                        color: palette.textSecondary,
-                        textAlign,
-                        writingDirection,
-                        marginTop: 14,
-                      },
-                    ]}
-                  >
-                    {isAr ? 'مكان الحفظ' : 'Save Destination'}
-                  </Text>
-
-                  <View style={[styles.destRow, { flexDirection: rowDirection }]}>
-                    {audioDestinationOptions.map((opt) => {
-                      const active =
-                        opt.id === 'files' ? saveDestination === 'files' : saveDestination !== 'files';
-                      return (
-                        <TouchableOpacity
-                          key={opt.id}
-                          activeOpacity={0.78}
-                          onPress={() => {
-                            Haptics.selectionAsync().catch(() => {});
-                            setSaveDestination(opt.id);
-                          }}
-                          style={[
-                            styles.destRowChip,
-                            {
-                              flexDirection: rowDirection,
-                              backgroundColor: active
-                                ? palette.accentSoft
-                                : palette.surfaceSubtle,
-                              borderColor: active ? palette.accent : palette.hairline,
-                            },
-                          ]}
-                        >
-                          <Ionicons
-                            name={opt.icon}
-                            size={15}
-                            color={active ? palette.accent : palette.textSecondary}
-                          />
-                          <Text
-                            style={[
-                              styles.destChipTxt,
-                              { color: active ? palette.accent : palette.textPrimary },
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {opt.label}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                </>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
               )}
-            </ScrollView>
 
-            {/* Primary Download CTA */}
-            <View style={styles.footerWrap}>
+              {/* Triple Save Destination Bar for Video: Photos • Files • Both */}
+              {!isAudioSelected && (
+                <View style={[styles.destRow, { flexDirection: rowDirection }]}>
+                  {videoDestinations.map((dest) => {
+                    const active = saveDestination === dest.id;
+                    return (
+                      <TouchableOpacity
+                        key={dest.id}
+                        activeOpacity={0.78}
+                        onPress={() => {
+                          Haptics.selectionAsync().catch(() => {});
+                          setSaveDestination(dest.id);
+                        }}
+                        style={[
+                          styles.destPill,
+                          {
+                            backgroundColor: active ? glass.pillActiveBg : glass.controlBg,
+                            borderColor: active ? glass.accent : glass.controlBorder,
+                          },
+                        ]}
+                      >
+                        <Ionicons
+                          name={dest.icon}
+                          size={16}
+                          color={active ? glass.accent : glass.textSecondary}
+                        />
+                        <Text
+                          style={[
+                            styles.destPillTxt,
+                            { color: active ? glass.textPrimary : glass.textSecondary },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {dest.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
+
+              {/* Single Clean Primary Download Button */}
               <TouchableOpacity
-                activeOpacity={0.85}
+                activeOpacity={0.86}
                 onPress={handleConfirm}
-                style={[styles.primaryCta, { backgroundColor: palette.accent, flexDirection: rowDirection }]}
+                style={[
+                  styles.ctaBtn,
+                  {
+                    backgroundColor: glass.ctaBg,
+                    flexDirection: rowDirection,
+                  },
+                ]}
               >
                 <Ionicons
-                  name={
-                    saveDestination === 'files'
-                      ? 'folder-outline'
-                      : !isMusicOnly && activeModeTab === 'video' && saveDestination === 'photos'
-                        ? 'images-outline'
-                        : 'arrow-down-circle'
-                  }
+                  name={isAudioSelected ? 'musical-note' : 'arrow-down-circle'}
                   size={20}
-                  color="#FFFFFF"
+                  color={glass.ctaText}
                 />
-                <Text style={styles.primaryCtaTxt} numberOfLines={1}>
-                  {primaryCtaLabel}
+                <Text style={[styles.ctaTxt, { color: glass.ctaText }]}>
+                  {primaryButtonLabel}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -606,82 +501,87 @@ export const AdaptiveMediaSheet: React.FC<AdaptiveMediaSheetProps> = React.memo(
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.56)',
-    justifyContent: 'flex-end',
-    padding: 12,
+    justifyContent: 'center',
+    paddingHorizontal: 20,
   },
   sheet: {
-    borderRadius: 28,
+    borderRadius: 26,
+    borderCurve: 'continuous',
+    borderWidth: 1,
     overflow: 'hidden',
-    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 18,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 14 },
+    shadowOpacity: 0.28,
+    shadowRadius: 28,
+    elevation: 16,
+  },
+  topSpecularLine: {
+    position: 'absolute',
+    top: 0,
+    left: 28,
+    right: 28,
+    height: StyleSheet.hairlineWidth * 1.4,
+    opacity: 0.65,
   },
   handleWrap: {
     alignItems: 'center',
     paddingTop: 10,
-    paddingBottom: 6,
+    paddingBottom: 12,
   },
   handleBar: {
-    width: 38,
+    width: 36,
     height: 4,
     borderRadius: 2,
   },
-  previewHeader: {
-    paddingHorizontal: 16,
-    paddingBottom: 14,
-    paddingTop: 4,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+  headerRow: {
     alignItems: 'center',
     gap: 12,
+    paddingBottom: 14,
   },
-  thumbWrap: {
-    borderRadius: 12,
+  coverWrap: {
+    width: 58,
+    height: 58,
+    borderRadius: 15,
+    borderWidth: StyleSheet.hairlineWidth * 1.4,
     overflow: 'hidden',
-    borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
   },
   metaCol: {
     flex: 1,
-    gap: 4,
+    minWidth: 0,
+    gap: 3,
   },
-  badgeRow: {
+  badgeLine: {
     alignItems: 'center',
-    gap: 6,
-    flexWrap: 'wrap',
+    gap: 7,
   },
-  sourcePill: {
+  platformPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 7,
+    paddingHorizontal: 8,
     paddingVertical: 2.5,
-    borderRadius: 8,
+    borderRadius: 99,
+    borderWidth: StyleSheet.hairlineWidth,
   },
-  sourcePillTxt: {
+  platformPillTxt: {
     fontSize: 11,
     fontWeight: '700',
-  },
-  kindPill: {
-    paddingHorizontal: 7,
-    paddingVertical: 2.5,
-    borderRadius: 8,
-  },
-  kindPillTxt: {
-    fontSize: 11,
-    fontWeight: '600',
+    letterSpacing: -0.1,
   },
   durationTxt: {
-    fontSize: 11,
+    fontSize: 11.5,
     fontWeight: '600',
   },
-  mediaTitle: {
+  title: {
     fontSize: 15.5,
     fontWeight: '700',
-    letterSpacing: -0.2,
-    lineHeight: 20,
+    letterSpacing: -0.25,
   },
-  mediaArtist: {
-    fontSize: 13,
+  artist: {
+    fontSize: 12.5,
     fontWeight: '500',
   },
   closeBtn: {
@@ -692,133 +592,108 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignSelf: 'flex-start',
   },
-  scrollBody: {
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 8,
+  controlsStack: {
+    gap: 12,
+    paddingBottom: 4,
   },
-  modeSwitchWrap: {
-    marginBottom: 14,
-  },
-  sectionLabel: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    marginBottom: 8,
-    letterSpacing: 0.1,
-  },
-  variantsList: {
-    gap: 8,
-  },
-  variantRow: {
-    borderRadius: 15,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 11,
-    paddingVertical: 10,
+  modeToggleRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    gap: 11,
+    justifyContent: 'space-between',
+    gap: 10,
   },
-  resBadge: {
-    minWidth: 52,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    borderRadius: 10,
+  modePillTrack: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 3,
+    borderRadius: 99,
+    borderWidth: StyleSheet.hairlineWidth * 1.4,
+    gap: 4,
+  },
+  modeIconTab: {
+    width: 54,
+    height: 34,
+    borderRadius: 99,
     alignItems: 'center',
     justifyContent: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'transparent',
   },
-  resBadgeTxt: {
-    fontSize: 12.5,
-    fontWeight: '800',
+  modeIconTabActive: {
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 6,
+    elevation: 2,
   },
-  variantInfoCol: {
-    flex: 1,
-    gap: 2,
+  musicOnlyBar: {
+    alignItems: 'center',
+    gap: 8,
   },
-  variantTitle: {
-    fontSize: 14.5,
-    fontWeight: '700',
+  formatTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 99,
+    borderWidth: StyleSheet.hairlineWidth * 1.2,
   },
-  variantSub: {
+  formatTagTxt: {
     fontSize: 12,
-    fontWeight: '500',
+    fontWeight: '700',
+    letterSpacing: -0.1,
+  },
+  qualityRow: {
+    gap: 8,
+    paddingVertical: 1,
+  },
+  qualityChip: {
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+    borderRadius: 99,
+    borderWidth: 1,
+  },
+  qualityChipTxt: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    letterSpacing: -0.1,
   },
   destRow: {
     gap: 8,
   },
-  destGrid: {
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  destChip: {
-    flexBasis: '48%',
-    flexGrow: 1,
-    height: 38,
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingHorizontal: 8,
-  },
-  destRowChip: {
+  destPill: {
     flex: 1,
-    height: 38,
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
+    height: 44,
+    borderRadius: 15,
+    borderWidth: 1,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
+    gap: 6,
     paddingHorizontal: 8,
   },
-  destChipTxt: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  masterAudioCard: {
-    borderRadius: 18,
-    borderWidth: StyleSheet.hairlineWidth,
-    padding: 14,
-    gap: 10,
-  },
-  masterTopRow: {
-    alignItems: 'center',
-    gap: 12,
-  },
-  masterIconCircle: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  masterTitle: {
-    fontSize: 14.5,
-    fontWeight: '700',
-  },
-  masterQualityBadge: {
-    fontSize: 13,
-    fontWeight: '700',
-    marginTop: 2,
-  },
-  masterNote: {
+  destPillTxt: {
     fontSize: 12.5,
-    lineHeight: 18,
-    fontWeight: '400',
+    fontWeight: '700',
+    letterSpacing: -0.1,
   },
-  footerWrap: {
-    paddingHorizontal: 16,
-    paddingTop: 10,
-  },
-  primaryCta: {
+  ctaBtn: {
     height: 50,
-    borderRadius: 16,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    paddingHorizontal: 16,
+    marginTop: 2,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.2,
+    shadowRadius: 12,
+    elevation: 4,
   },
-  primaryCtaTxt: {
-    color: '#FFFFFF',
+  ctaTxt: {
     fontSize: 15.5,
-    fontWeight: '800',
+    fontWeight: '700',
+    letterSpacing: -0.2,
   },
 });

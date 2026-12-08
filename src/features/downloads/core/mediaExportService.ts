@@ -109,6 +109,110 @@ export async function saveLocalVideoToPhotos(localUri: string): Promise<void> {
   await MediaLibrary.saveToLibraryAsync(normalizedUri);
 }
 
+const FILES_APP_DIR_NAME = 'A7_Downloads';
+
+function sanitizeExportFilename(rawTitle?: string, fallback = 'A7_Media'): string {
+  const cleaned = (rawTitle || fallback)
+    .replace(/[\\/:*?"<>|\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 68);
+  return cleaned || fallback;
+}
+
+export interface SaveToFilesResult {
+  filesUri: string;
+  fileName: string;
+}
+
+/**
+ * Saves a downloaded video or audio file permanently into the app's Files-exposed
+ * Documents folder (`Files -> On My iPhone -> A7 MUSIC -> A7_Downloads`).
+ * Works seamlessly with `UIFileSharingEnabled` & `LSSupportsOpeningDocumentsInPlace` in app.json.
+ */
+export async function saveLocalMediaToFilesApp(
+  localUri: string,
+  suggestedTitle?: string,
+  ext: 'mp4' | 'm4a' | 'mp3' = 'mp4'
+): Promise<SaveToFilesResult> {
+  if (!localUri) {
+    throw new Error('لا يوجد ملف محلي لحفظه في الملفات.');
+  }
+
+  const normalizedUri = localUri.startsWith('file://') ? localUri : `file://${localUri}`;
+  const srcInfo = await FileSystem.getInfoAsync(normalizedUri);
+  if (!srcInfo.exists) {
+    throw new Error('الملف غير موجود على الجهاز.');
+  }
+
+  const docsBase = FileSystem.documentDirectory;
+  if (!docsBase) {
+    throw new Error('مجلد المستندات غير متاح على هذا الجهاز.');
+  }
+
+  const exportDir = `${docsBase}${FILES_APP_DIR_NAME}/`;
+  const dirInfo = await FileSystem.getInfoAsync(exportDir);
+  if (!dirInfo.exists) {
+    await FileSystem.makeDirectoryAsync(exportDir, { intermediates: true });
+  }
+
+  const baseName = sanitizeExportFilename(suggestedTitle, ext === 'mp4' ? 'A7_Video' : 'A7_Audio');
+  let fileName = `${baseName}.${ext}`;
+  let destUri = `${exportDir}${fileName}`;
+
+  const existing = await FileSystem.getInfoAsync(destUri);
+  if (existing.exists) {
+    const suffix = Date.now().toString(36).slice(-4);
+    fileName = `${baseName}_${suffix}.${ext}`;
+    destUri = `${exportDir}${fileName}`;
+  }
+
+  await FileSystem.copyAsync({ from: normalizedUri, to: destUri });
+  return { filesUri: destUri, fileName };
+}
+
+export interface SaveToBothResult {
+  savedToPhotos: boolean;
+  savedToFiles: boolean;
+  filesUri?: string;
+  fileName?: string;
+  photosError?: string;
+  filesError?: string;
+}
+
+/**
+ * Dual-destination Video Export (`Both`):
+ * Saves a copy directly to iPhone Photos (Camera Roll) AND a copy to the iOS Files app
+ * (`On My iPhone -> A7 MUSIC -> A7_Downloads`) in one single operation.
+ */
+export async function saveVideoToPhotosAndFiles(
+  localUri: string,
+  suggestedTitle?: string
+): Promise<SaveToBothResult> {
+  const [photosRes, filesRes] = await Promise.allSettled([
+    saveLocalVideoToPhotos(localUri),
+    saveLocalMediaToFilesApp(localUri, suggestedTitle, 'mp4'),
+  ]);
+
+  const savedToPhotos = photosRes.status === 'fulfilled';
+  const savedToFiles = filesRes.status === 'fulfilled';
+
+  if (!savedToPhotos && !savedToFiles) {
+    const pMsg = photosRes.status === 'rejected' ? String(photosRes.reason?.message || photosRes.reason) : '';
+    const fMsg = filesRes.status === 'rejected' ? String(filesRes.reason?.message || filesRes.reason) : '';
+    throw new Error(pMsg || fMsg || 'تعذر حفظ الفيديو في الصور والملفات.');
+  }
+
+  return {
+    savedToPhotos,
+    savedToFiles,
+    filesUri: filesRes.status === 'fulfilled' ? filesRes.value.filesUri : undefined,
+    fileName: filesRes.status === 'fulfilled' ? filesRes.value.fileName : undefined,
+    photosError: photosRes.status === 'rejected' ? String(photosRes.reason?.message || photosRes.reason) : undefined,
+    filesError: filesRes.status === 'rejected' ? String(filesRes.reason?.message || filesRes.reason) : undefined,
+  };
+}
+
 /**
  * Opens the native iOS Share Sheet for any downloaded audio or video file.
  */

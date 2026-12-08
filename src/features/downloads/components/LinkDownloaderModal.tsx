@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -12,12 +13,12 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { BlurView } from 'expo-blur';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { LiquidGlassSurface } from '../../../components/LiquidGlassSurface';
 import type { LibraryPalette } from '../../library/types/library.types';
 import { getPlatformMeta } from '../core/platformMetadata';
+import { buildDownloadGlassTokens } from '../theme/downloadGlassTokens';
 import type { SupportedPlatformId } from '../types/universalDownload.types';
 
 export interface LinkDownloaderModalProps {
@@ -38,11 +39,25 @@ export interface LinkDownloaderModalProps {
   onPressClear: () => void;
 }
 
+const FOOTER_PLATFORM_ICONS: Array<{
+  id: string;
+  icon: keyof typeof Ionicons.glyphMap;
+}> = [
+  { id: 'youtube', icon: 'logo-youtube' },
+  { id: 'tiktok', icon: 'logo-tiktok' },
+  { id: 'spotify', icon: 'musical-note' },
+  { id: 'apple_music', icon: 'logo-apple' },
+  { id: 'instagram', icon: 'logo-instagram' },
+  { id: 'facebook', icon: 'logo-facebook' },
+  { id: 'twitter_x', icon: 'logo-twitter' },
+  { id: 'pinterest', icon: 'logo-pinterest' },
+];
+
 /**
- * Dedicated Apple Liquid Glass Smart Link Hub Modal:
- * - Decouples link importing from the offline Library -> Downloaded screen
- * - Minimalist single smart paste bar with zero crowded platform-chip clutter;
- *   platform icon & subtle accent glow morph automatically inside the field on paste
+ * Centered Floating Apple Liquid Glass Smart Link Hub Modal:
+ * - Keyboard-aware centered card with smooth spring scale/opacity entrance
+ * - Auto-detects platform icon & accent on URL paste
+ * - Compact footer row of supported platform icons
  */
 export const LinkDownloaderModal: React.FC<LinkDownloaderModalProps> = React.memo(
   ({
@@ -62,9 +77,32 @@ export const LinkDownloaderModal: React.FC<LinkDownloaderModalProps> = React.mem
     onPressPaste,
     onPressClear,
   }) => {
-    const insets = useSafeAreaInsets();
     const { width, height } = useWindowDimensions();
     const isLandscape = width > height;
+
+    const scaleAnim = useRef(new Animated.Value(0.94)).current;
+    const opacityAnim = useRef(new Animated.Value(0)).current;
+
+    useEffect(() => {
+      if (visible) {
+        scaleAnim.setValue(0.94);
+        opacityAnim.setValue(0);
+        Animated.parallel([
+          Animated.spring(scaleAnim, {
+            toValue: 1,
+            damping: 22,
+            stiffness: 260,
+            mass: 0.9,
+            useNativeDriver: true,
+          }),
+          Animated.timing(opacityAnim, {
+            toValue: 1,
+            duration: 180,
+            useNativeDriver: true,
+          }),
+        ]).start();
+      }
+    }, [visible, scaleAnim, opacityAnim]);
 
     if (!visible) return null;
 
@@ -73,7 +111,8 @@ export const LinkDownloaderModal: React.FC<LinkDownloaderModalProps> = React.mem
     const writingDirection = isAr ? 'rtl' : 'ltr';
 
     const activeMeta = getPlatformMeta(detectedPlatform);
-    const badgeColor = activeMeta?.accentColor || palette.accent;
+    const glass = buildDownloadGlassTokens(isDark, detectedPlatform, activeMeta?.accentColor);
+    const badgeColor = activeMeta ? glass.accent : palette.accent;
     const badgeIcon =
       (activeMeta?.icon as keyof typeof Ionicons.glyphMap) || 'link-outline';
     const hasText = urlInput.trim().length > 0;
@@ -94,226 +133,239 @@ export const LinkDownloaderModal: React.FC<LinkDownloaderModalProps> = React.mem
             <Pressable
               onPress={(e) => e.stopPropagation()}
               style={[
-                styles.sheet,
+                styles.cardWrap,
                 {
-                  maxWidth: isLandscape ? 480 : undefined,
-                  width: isLandscape ? '86%' : '100%',
-                  alignSelf: isLandscape ? 'center' : 'stretch',
-                  borderColor: activeMeta ? `${badgeColor}55` : palette.glassBorder,
-                  paddingBottom: Math.max(insets.bottom, 16) + 10,
+                  maxWidth: isLandscape ? 460 : 420,
                 },
               ]}
             >
-              <BlurView
-                intensity={Platform.OS === 'ios' ? 82 : 44}
-                tint={isDark ? 'systemMaterialDark' : 'systemMaterialLight'}
-                style={StyleSheet.absoluteFill}
-              />
-              <View
-                style={[
-                  StyleSheet.absoluteFill,
-                  {
-                    backgroundColor: isDark
-                      ? 'rgba(16, 18, 26, 0.84)'
-                      : 'rgba(255, 255, 255, 0.92)',
-                  },
-                ]}
-              />
-
-              {/* Drag Handle */}
-              <View style={styles.handleWrap}>
-                <View style={[styles.handleBar, { backgroundColor: palette.hairline }]} />
-              </View>
-
-              {/* Header */}
-              <View style={[styles.headerRow, { flexDirection: rowDirection }]}>
-                <View style={{ flex: 1 }}>
-                  <View style={[styles.titleLine, { flexDirection: rowDirection }]}>
-                    <Text
-                      style={[
-                        styles.title,
-                        { color: palette.textPrimary, textAlign, writingDirection },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {isAr ? 'استيراد عبر رابط' : 'Import from Link'}
-                    </Text>
-
-                    {activeMeta && (
-                      <View
-                        style={[
-                          styles.platformPill,
-                          { backgroundColor: `${badgeColor}22`, borderColor: `${badgeColor}45` },
-                        ]}
-                      >
-                        <Ionicons name={badgeIcon} size={11} color={badgeColor} />
-                        <Text style={[styles.platformPillTxt, { color: badgeColor }]}>
-                          {isAr ? activeMeta.nameAr : activeMeta.name}
+              <Animated.View
+                style={{
+                  opacity: opacityAnim,
+                  transform: [{ scale: scaleAnim }],
+                }}
+              >
+                <LiquidGlassSurface
+                  glassStyle="regular"
+                  isDark={isDark}
+                  borderRadius={26}
+                  ambientColor={activeMeta ? `${badgeColor}28` : undefined}
+                  style={[
+                    styles.card,
+                    {
+                      borderCurve: 'continuous',
+                      borderColor: activeMeta
+                        ? `${badgeColor}55`
+                        : isDark
+                          ? 'rgba(255, 255, 255, 0.10)'
+                          : 'rgba(255, 255, 255, 0.45)',
+                    },
+                  ]}
+                >
+                  {/* Top Row: Title + Subtitle + Close */}
+                  <View style={[styles.headerRow, { flexDirection: rowDirection }]}>
+                    <View style={{ flex: 1 }}>
+                      <View style={[styles.titleLine, { flexDirection: rowDirection }]}>
+                        <Text
+                          style={[
+                            styles.title,
+                            { color: palette.textPrimary, textAlign, writingDirection },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {isAr ? 'استيراد عبر رابط' : 'Import from Link'}
                         </Text>
+
+                        {activeMeta && (
+                          <View
+                            style={[
+                              styles.platformPill,
+                              { backgroundColor: `${badgeColor}22`, borderColor: `${badgeColor}45` },
+                            ]}
+                          >
+                            <Ionicons name={badgeIcon} size={11} color={badgeColor} />
+                            <Text style={[styles.platformPillTxt, { color: badgeColor }]}>
+                              {isAr ? activeMeta.nameAr : activeMeta.name}
+                            </Text>
+                          </View>
+                        )}
                       </View>
-                    )}
+
+                      <Text
+                        style={[
+                          styles.subtitle,
+                          { color: palette.textSecondary, textAlign, writingDirection },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {isAr
+                          ? 'أغنية، ألبوم، قائمة تشغيل، أو فيديو من أي منصة مدعومة'
+                          : 'Paste any song, album, playlist, or video URL'}
+                      </Text>
+                    </View>
+
+                    <TouchableOpacity
+                      onPress={onClose}
+                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                      style={[styles.closeBtn, { backgroundColor: palette.surfaceSubtle }]}
+                    >
+                      <Ionicons name="close" size={17} color={palette.textSecondary} />
+                    </TouchableOpacity>
                   </View>
 
-                  <Text
+                  {/* Smart URL Input Bar */}
+                  <View
                     style={[
-                      styles.subtitle,
-                      { color: palette.textSecondary, textAlign, writingDirection },
+                      styles.inputShell,
+                      {
+                        flexDirection: rowDirection,
+                        backgroundColor: palette.surfaceSubtle,
+                        borderColor: activeMeta ? `${badgeColor}55` : palette.hairline,
+                      },
                     ]}
-                    numberOfLines={1}
                   >
-                    {isAr
-                      ? 'أغنية، ألبوم، قائمة تشغيل، أو فيديو من أي منصة مدعومة'
-                      : 'Paste any song, album, playlist, or video URL'}
-                  </Text>
-                </View>
+                    <View style={[styles.inputIconWrap, { backgroundColor: `${badgeColor}1E` }]}>
+                      <Ionicons name={badgeIcon} size={18} color={badgeColor} />
+                    </View>
 
-                <TouchableOpacity
-                  onPress={onClose}
-                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                  style={[styles.closeBtn, { backgroundColor: palette.surfaceSubtle }]}
-                >
-                  <Ionicons name="close" size={17} color={palette.textSecondary} />
-                </TouchableOpacity>
-              </View>
+                    <TextInput
+                      value={urlInput}
+                      onChangeText={onChangeUrl}
+                      placeholder={isAr ? 'الصق الرابط هنا...' : 'Paste link here...'}
+                      placeholderTextColor={palette.textMuted}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      keyboardType="url"
+                      returnKeyType="go"
+                      editable={!isResolving}
+                      onSubmitEditing={onPressAnalyze}
+                      style={[
+                        styles.input,
+                        {
+                          color: palette.textPrimary,
+                          textAlign,
+                          writingDirection,
+                        },
+                      ]}
+                    />
 
-              {/* Single Clean Smart Input Bar */}
-              <View
-                style={[
-                  styles.inputShell,
-                  {
-                    flexDirection: rowDirection,
-                    backgroundColor: palette.surfaceSubtle,
-                    borderColor: activeMeta ? `${badgeColor}55` : palette.hairline,
-                  },
-                ]}
-              >
-                <View style={[styles.inputIconWrap, { backgroundColor: `${badgeColor}1E` }]}>
-                  <Ionicons name={badgeIcon} size={18} color={badgeColor} />
-                </View>
+                    {hasText && !isResolving ? (
+                      <TouchableOpacity
+                        onPress={() => {
+                          Haptics.selectionAsync().catch(() => {});
+                          onPressClear();
+                        }}
+                        hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                        style={styles.inlineIconBtn}
+                      >
+                        <Ionicons name="close-circle" size={19} color={palette.textMuted} />
+                      </TouchableOpacity>
+                    ) : !hasText && !isResolving ? (
+                      <TouchableOpacity
+                        onPress={() => {
+                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                          onPressPaste();
+                        }}
+                        hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                        style={[styles.pasteChip, { backgroundColor: palette.accentSoft }]}
+                      >
+                        <Ionicons name="clipboard-outline" size={14} color={palette.accent} />
+                        <Text style={[styles.pasteChipTxt, { color: palette.accent }]}>
+                          {isAr ? 'لصق' : 'Paste'}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
 
-                <TextInput
-                  value={urlInput}
-                  onChangeText={onChangeUrl}
-                  placeholder={isAr ? 'الصق الرابط هنا...' : 'Paste link here...'}
-                  placeholderTextColor={palette.textMuted}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  keyboardType="url"
-                  returnKeyType="go"
-                  editable={!isResolving}
-                  onSubmitEditing={onPressAnalyze}
-                  style={[
-                    styles.input,
-                    {
-                      color: palette.textPrimary,
-                      textAlign,
-                      writingDirection,
-                    },
-                  ]}
-                />
+                  {/* Live Resolving Status */}
+                  {isResolving && (
+                    <View style={[styles.statusRow, { flexDirection: rowDirection }]}>
+                      <ActivityIndicator size="small" color={badgeColor} />
+                      <Text
+                        style={[
+                          styles.statusText,
+                          { color: palette.textSecondary, textAlign, writingDirection },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {statusMessage || (isAr ? 'جاري تحليل الرابط...' : 'Analyzing link...')}
+                      </Text>
+                    </View>
+                  )}
 
-                {hasText && !isResolving ? (
+                  {/* Inline Error Notice */}
+                  {!isResolving && Boolean(errorMessage) && (
+                    <View style={[styles.errorRow, { flexDirection: rowDirection }]}>
+                      <Ionicons name="alert-circle-outline" size={16} color="#EF4444" />
+                      <Text
+                        style={[styles.errorText, { textAlign, writingDirection }]}
+                        numberOfLines={3}
+                      >
+                        {errorMessage}
+                      </Text>
+                    </View>
+                  )}
+
+                  {/* Primary Action CTA Pill */}
                   <TouchableOpacity
+                    activeOpacity={0.85}
+                    disabled={!hasText && !isResolving}
                     onPress={() => {
-                      Haptics.selectionAsync().catch(() => {});
-                      onPressClear();
+                      if (isResolving) {
+                        onPressCancel();
+                      } else {
+                        onPressAnalyze();
+                      }
                     }}
-                    hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                    style={styles.inlineIconBtn}
+                    style={[
+                      styles.ctaBtn,
+                      {
+                        flexDirection: rowDirection,
+                        backgroundColor: isResolving
+                          ? 'rgba(239, 68, 68, 0.16)'
+                          : hasText
+                            ? palette.accent
+                            : palette.hairline,
+                      },
+                    ]}
                   >
-                    <Ionicons name="close-circle" size={19} color={palette.textMuted} />
-                  </TouchableOpacity>
-                ) : !hasText && !isResolving ? (
-                  <TouchableOpacity
-                    onPress={() => {
-                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                      onPressPaste();
-                    }}
-                    hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                    style={[styles.pasteChip, { backgroundColor: palette.accentSoft }]}
-                  >
-                    <Ionicons name="clipboard-outline" size={14} color={palette.accent} />
-                    <Text style={[styles.pasteChipTxt, { color: palette.accent }]}>
-                      {isAr ? 'لصق' : 'Paste'}
+                    <Ionicons
+                      name={isResolving ? 'stop-circle-outline' : 'sparkles-outline'}
+                      size={19}
+                      color={isResolving ? '#EF4444' : hasText ? '#FFFFFF' : palette.textMuted}
+                    />
+                    <Text
+                      style={[
+                        styles.ctaTxt,
+                        {
+                          color: isResolving ? '#EF4444' : hasText ? '#FFFFFF' : palette.textMuted,
+                        },
+                      ]}
+                    >
+                      {isResolving
+                        ? isAr
+                          ? 'إلغاء التحليل'
+                          : 'Cancel'
+                        : isAr
+                          ? 'تحليل الرابط'
+                          : 'Analyze Link'}
                     </Text>
                   </TouchableOpacity>
-                ) : null}
-              </View>
 
-              {/* Live Resolving Status */}
-              {isResolving && (
-                <View style={[styles.statusRow, { flexDirection: rowDirection }]}>
-                  <ActivityIndicator size="small" color={badgeColor} />
-                  <Text
-                    style={[
-                      styles.statusText,
-                      { color: palette.textSecondary, textAlign, writingDirection },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {statusMessage || (isAr ? 'جاري تحليل الرابط...' : 'Analyzing link...')}
-                  </Text>
-                </View>
-              )}
-
-              {/* Inline Error Notice */}
-              {!isResolving && Boolean(errorMessage) && (
-                <View style={[styles.errorRow, { flexDirection: rowDirection }]}>
-                  <Ionicons name="alert-circle-outline" size={16} color="#EF4444" />
-                  <Text
-                    style={[styles.errorText, { textAlign, writingDirection }]}
-                    numberOfLines={3}
-                  >
-                    {errorMessage}
-                  </Text>
-                </View>
-              )}
-
-              {/* Primary Action CTA */}
-              <TouchableOpacity
-                activeOpacity={0.85}
-                disabled={!hasText && !isResolving}
-                onPress={() => {
-                  if (isResolving) {
-                    onPressCancel();
-                  } else {
-                    onPressAnalyze();
-                  }
-                }}
-                style={[
-                  styles.ctaBtn,
-                  {
-                    flexDirection: rowDirection,
-                    backgroundColor: isResolving
-                      ? 'rgba(239, 68, 68, 0.16)'
-                      : hasText
-                        ? palette.accent
-                        : palette.hairline,
-                  },
-                ]}
-              >
-                <Ionicons
-                  name={isResolving ? 'stop-circle-outline' : 'sparkles-outline'}
-                  size={19}
-                  color={isResolving ? '#EF4444' : hasText ? '#FFFFFF' : palette.textMuted}
-                />
-                <Text
-                  style={[
-                    styles.ctaTxt,
-                    {
-                      color: isResolving ? '#EF4444' : hasText ? '#FFFFFF' : palette.textMuted,
-                    },
-                  ]}
-                >
-                  {isResolving
-                    ? isAr
-                      ? 'إلغاء التحليل'
-                      : 'Cancel'
-                    : isAr
-                      ? 'تحليل الرابط'
-                      : 'Analyze Link'}
-                </Text>
-              </TouchableOpacity>
+                  {/* Compact Supported Platforms Footer */}
+                  <View style={[styles.footerRow, { borderTopColor: palette.hairline }]}>
+                    {FOOTER_PLATFORM_ICONS.map((item) => (
+                      <Ionicons
+                        key={item.id}
+                        name={item.icon}
+                        size={15}
+                        color={palette.textMuted}
+                        style={styles.footerIcon}
+                      />
+                    ))}
+                  </View>
+                </LiquidGlassSurface>
+              </Animated.View>
             </Pressable>
           </Pressable>
         </KeyboardAvoidingView>
@@ -328,26 +380,18 @@ const styles = StyleSheet.create({
   },
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.54)',
-    justifyContent: 'flex-end',
-    padding: 12,
+    backgroundColor: 'rgba(0, 0, 0, 0.56)',
+    justifyContent: 'center',
+    paddingHorizontal: 20,
   },
-  sheet: {
-    borderRadius: 28,
-    overflow: 'hidden',
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 18,
+  cardWrap: {
+    width: '100%',
+    alignSelf: 'center',
+  },
+  card: {
+    borderRadius: 26,
+    padding: 18,
     gap: 14,
-  },
-  handleWrap: {
-    alignItems: 'center',
-    paddingTop: 10,
-    paddingBottom: 2,
-  },
-  handleBar: {
-    width: 38,
-    height: 4,
-    borderRadius: 2,
   },
   headerRow: {
     alignItems: 'center',
@@ -453,7 +497,7 @@ const styles = StyleSheet.create({
   },
   ctaBtn: {
     height: 48,
-    borderRadius: 15,
+    borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
@@ -461,5 +505,16 @@ const styles = StyleSheet.create({
   ctaTxt: {
     fontSize: 15,
     fontWeight: '800',
+  },
+  footerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 14,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  footerIcon: {
+    opacity: 0.72,
   },
 });

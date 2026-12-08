@@ -1,6 +1,7 @@
 import {
   rankVideoVariantsForIOS,
   selectBestRawAudioVariant,
+  type RawAudioInput,
   type RawVideoInput,
 } from '../core/qualityRanker';
 import type {
@@ -16,15 +17,26 @@ import {
   getDefaultMobileHeaders,
   safeShortHash,
 } from './baseExtractor';
+import {
+  extractDashStreamsFromXml,
+  resolveViaSilentFallback,
+} from './silentFallbackResolver';
 
 export function parseInstagramUrl(urlStr: string): {
-  kind: 'reel' | 'post' | 'tv' | 'story' | 'unknown';
+  kind: 'reel' | 'post' | 'tv' | 'story' | 'share' | 'unknown';
   shortcode: string | null;
 } {
   if (/instagram\.com\/stories\//i.test(urlStr)) {
-    return { kind: 'story', shortcode: null };
+    const storyMatch = urlStr.match(/instagram\.com\/stories\/[^/]+\/(\d{8,24})/i);
+    return { kind: 'story', shortcode: storyMatch?.[1] || null };
   }
-  const m = urlStr.match(/instagram\.com\/(?:[^/]+\/)?(reel|reels|p|tv)\/([A-Za-z0-9_-]{5,24})/i);
+  const shareMatch = urlStr.match(/instagram\.com\/share\/(?:(reel|p)\/)?([A-Za-z0-9_-]{5,32})/i);
+  if (shareMatch?.[2]) {
+    return { kind: shareMatch[1]?.toLowerCase() === 'reel' ? 'reel' : 'share', shortcode: shareMatch[2] };
+  }
+  const m = urlStr.match(
+    /(?:instagram\.com|instagr\.am)\/(?:[^/]+\/)?(reel|reels|p|tv)\/([A-Za-z0-9_-]{5,24})/i
+  );
   if (m?.[1] && m?.[2]) {
     const rawKind = m[1].toLowerCase();
     const kind = rawKind === 'reel' || rawKind === 'reels' ? 'reel' : rawKind === 'tv' ? 'tv' : 'post';
@@ -35,31 +47,48 @@ export function parseInstagramUrl(urlStr: string): {
 
 function unescapeEmbeddedUrl(raw?: string | null): string | null {
   if (!raw || typeof raw !== 'string') return null;
-  const cleaned = raw
+  let cleaned = raw
+    .replace(/\\\\u0026/gi, '&')
     .replace(/\\u0026/gi, '&')
+    .replace(/\\\\u002F/gi, '/')
     .replace(/\\u002F/gi, '/')
+    .replace(/\\\\\//g, '/')
     .replace(/\\\//g, '/')
     .replace(/&amp;/g, '&')
+    .replace(/\\"/g, '"')
     .trim();
+  if (cleaned.startsWith('"') && cleaned.endsWith('"')) {
+    cleaned = cleaned.slice(1, -1);
+  }
   return cleaned.startsWith('http') ? cleaned : null;
+}
+
+interface IgCollectedMeta {
+  title?: string;
+  artist?: string;
+  thumbnail?: string;
+  durationMs?: number;
+  musicTitle?: string;
+  musicArtist?: string;
 }
 
 function collectInstagramMediaFromObject(
   obj: any,
   videos: RawVideoInput[],
-  meta: { title?: string; artist?: string; thumbnail?: string; durationMs?: number },
+  audios: RawAudioInput[],
+  meta: IgCollectedMeta,
   headers: Record<string, string>,
   depth = 0
 ) {
-  if (!obj || typeof obj !== 'object' || depth > 10) return;
+  if (!obj || typeof obj !== 'object' || depth > 12) return;
   if (Array.isArray(obj)) {
     for (const item of obj) {
-      collectInstagramMediaFromObject(item, videos, meta, headers, depth + 1);
+      collectInstagramMediaFromObject(item, videos, audios, meta, headers, depth + 1);
     }
     return;
   }
 
-  // Direct video_url (Reels, Posts, Carousel items)
+  // Direct video_url (Reels, Posts, Carousel items, GraphQL xdt_shortcode_media)
   if (typeof obj.video_url === 'string') {
     const clean = unescapeEmbeddedUrl(obj.video_url);
     if (clean) {
@@ -93,8 +122,49 @@ function collectInstagramMediaFromObject(
     }
   }
 
+  // DASH manifest (provides true raw .m4a audio stream separate from video!)
+  const dashXml =
+    typeof obj.video_dash_manifest === 'string'
+      ? obj.video_dash_manifest
+      : typeof obj.dash_info?.video_dash_manifest === 'string'
+        ? obj.dash_info.video_dash_manifest
+        : null;
+  if (dashXml) {
+    const dash = extractDashStreamsFromXml(dashXml, headers);
+    for (const a of dash.audios) {
+      audios.push({
+        url: a.url,
+        mimeType: 'audio/mp4',
+        ext: 'm4a',
+        bitrateKbps: a.bitrateKbps,
+        label: `Raw M4A (AAC) • ${a.bitrateKbps} kbps`,
+        headers,
+      });
+    }
+  }
+
+  // Music attribution info (Reels song title + artist)
+  if (obj.clips_music_attribution_info && typeof obj.clips_music_attribution_info === 'object') {
+    const songName = obj.clips_music_attribution_info.song_name;
+    const artistName = obj.clips_music_attribution_info.artist_name;
+    if (
+      typeof songName === 'string' &&
+      songName.trim() &&
+      !/^original audio$/i.test(songName.trim())
+    ) {
+      meta.musicTitle = decodeHtmlEntities(songName.trim());
+    }
+    if (typeof artistName === 'string' && artistName.trim()) {
+      meta.musicArtist = decodeHtmlEntities(artistName.trim());
+    }
+  }
+
   if (!meta.thumbnail) {
-    const thumbCand = obj.display_url || obj.thumbnail_src || obj.image_versions2?.candidates?.[0]?.url;
+    const thumbCand =
+      obj.display_url ||
+      obj.thumbnail_src ||
+      obj.image_versions2?.candidates?.[0]?.url ||
+      obj.display_resources?.[obj.display_resources.length - 1]?.src;
     const cleanThumb = unescapeEmbeddedUrl(thumbCand);
     if (cleanThumb) meta.thumbnail = cleanThumb;
   }
@@ -122,7 +192,7 @@ function collectInstagramMediaFromObject(
 
   for (const val of Object.values(obj)) {
     if (val && typeof val === 'object') {
-      collectInstagramMediaFromObject(val, videos, meta, headers, depth + 1);
+      collectInstagramMediaFromObject(val, videos, audios, meta, headers, depth + 1);
     }
   }
 }
@@ -163,50 +233,80 @@ export function extractInstagramEmbedMedia(
   headers: Record<string, string>
 ): {
   videos: RawVideoInput[];
+  audios: RawAudioInput[];
   title?: string;
   artist?: string;
   thumbnail?: string;
   durationMs?: number;
+  musicTitle?: string;
+  musicArtist?: string;
   isPrivateOrLoginWall: boolean;
 } {
   const videos: RawVideoInput[] = [];
-  const meta: { title?: string; artist?: string; thumbnail?: string; durationMs?: number } = {};
+  const audios: RawAudioInput[] = [];
+  const meta: IgCollectedMeta = {};
 
-  // 1. Parse balanced embedded JSON blocks (gql_data / shortcode_media) handling arbitrary nesting
-  const gqlKeyRegex = /"(?:gql_data|shortcode_media)"\s*:\s*\{/g;
-  let gqlMatch: RegExpExecArray | null;
-  while ((gqlMatch = gqlKeyRegex.exec(html)) !== null) {
-    const braceStart = gqlMatch.index + gqlMatch[0].length - 1;
-    const rawJson = extractBalancedJsonObject(html, braceStart);
-    if (!rawJson) continue;
-    try {
-      const parsed = JSON.parse(rawJson);
-      collectInstagramMediaFromObject(parsed, videos, meta, headers);
-    } catch {
-      // Fallback to regex scan below
+  // Pre-create an unescaped view for JS-string-encoded embed payloads (\"video_url\":\"https:\\\/\\\/...\")
+  const normalizedHtml = html.includes('\\"video_url\\"')
+    ? html.replace(/\\"/g, '"').replace(/\\\\\//g, '/')
+    : html;
+
+  // 1. Parse balanced embedded JSON blocks (gql_data / shortcode_media / xdt_shortcode_media)
+  const gqlKeyRegex = /"(?:gql_data|shortcode_media|xdt_shortcode_media)"\s*:\s*\{/g;
+  for (const source of html === normalizedHtml ? [html] : [html, normalizedHtml]) {
+    let gqlMatch: RegExpExecArray | null;
+    gqlKeyRegex.lastIndex = 0;
+    while ((gqlMatch = gqlKeyRegex.exec(source)) !== null) {
+      const braceStart = gqlMatch.index + gqlMatch[0].length - 1;
+      const rawJson = extractBalancedJsonObject(source, braceStart);
+      if (!rawJson) continue;
+      try {
+        const parsed = JSON.parse(rawJson);
+        collectInstagramMediaFromObject(parsed, videos, audios, meta, headers);
+      } catch {
+        // Fallback to regex scan below
+      }
     }
   }
 
-  // 2. Direct regex extraction for escaped or unescaped `video_url` in embed payload (covers Carousels too)
-  const videoUrlMatches = Array.from(
-    html.matchAll(/"video_url"\s*:\s*"((?:https?:\\?\/\\?\/)[^"]+)"/gi)
-  );
-  for (const m of videoUrlMatches) {
-    const clean = unescapeEmbeddedUrl(m[1]);
-    if (clean) {
-      videos.push({
-        url: clean,
-        height: 1080,
-        mimeType: 'video/mp4',
-        codecHint: 'h264',
-        hasAudio: true,
+  // 2. Direct regex extraction for escaped or unescaped `video_url` & `video_versions`
+  for (const source of html === normalizedHtml ? [html] : [html, normalizedHtml]) {
+    const videoUrlMatches = Array.from(
+      source.matchAll(/"video_url"\s*:\s*"((?:https?:\\?\/\\?\/)[^"]+)"/gi)
+    );
+    for (const m of videoUrlMatches) {
+      const clean = unescapeEmbeddedUrl(m[1]);
+      if (clean) {
+        videos.push({
+          url: clean,
+          height: 1080,
+          mimeType: 'video/mp4',
+          codecHint: 'h264',
+          hasAudio: true,
+          headers,
+        });
+      }
+    }
+  }
+
+  // Extract DASH XML manifest if present inline in HTML
+  const dashMatch = html.match(/"video_dash_manifest"\s*:\s*"((?:[^"\\]|\\.)+)"/i);
+  if (dashMatch?.[1]) {
+    const dash = extractDashStreamsFromXml(dashMatch[1], headers);
+    for (const a of dash.audios) {
+      audios.push({
+        url: a.url,
+        mimeType: 'audio/mp4',
+        ext: 'm4a',
+        bitrateKbps: a.bitrateKbps,
+        label: `Raw M4A (AAC) • ${a.bitrateKbps} kbps`,
         headers,
       });
     }
   }
 
   if (!meta.durationMs) {
-    const durMatch = html.match(/"video_duration"\s*:\s*([0-9]+(?:\.[0-9]+)?)/i);
+    const durMatch = normalizedHtml.match(/"video_duration"\s*:\s*([0-9]+(?:\.[0-9]+)?)/i);
     if (durMatch?.[1]) {
       const secs = Number(durMatch[1]);
       if (Number.isFinite(secs) && secs > 0) {
@@ -216,7 +316,9 @@ export function extractInstagramEmbedMedia(
   }
 
   // 3. OpenGraph og:video / og:image / og:title fallback
-  const ogVideo = html.match(/<meta[^>]+property=["']og:video(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i);
+  const ogVideo = html.match(
+    /<meta[^>]+property=["']og:video(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i
+  );
   if (ogVideo?.[1]) {
     const clean = unescapeEmbeddedUrl(ogVideo[1]);
     if (clean) {
@@ -234,7 +336,8 @@ export function extractInstagramEmbedMedia(
   if (!meta.thumbnail) {
     const ogImg =
       html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
-      html.match(/"display_url"\s*:\s*"((?:https?:\\?\/\\?\/)[^"]+)"/i)?.[1] ||
+      normalizedHtml.match(/"display_url"\s*:\s*"((?:https?:\\?\/\\?\/)[^"]+)"/i)?.[1] ||
+      normalizedHtml.match(/"thumbnail_src"\s*:\s*"((?:https?:\\?\/\\?\/)[^"]+)"/i)?.[1] ||
       html.match(/class=["']EmbeddedMediaImage["'][^>]+src=["']([^"']+)["']/i)?.[1];
     const cleanImg = unescapeEmbeddedUrl(ogImg);
     if (cleanImg) meta.thumbnail = cleanImg;
@@ -242,7 +345,7 @@ export function extractInstagramEmbedMedia(
 
   if (!meta.artist) {
     const userMatch =
-      html.match(/"username"\s*:\s*"([^"]+)"/)?.[1] ||
+      normalizedHtml.match(/"username"\s*:\s*"([^"]+)"/)?.[1] ||
       html.match(/class=["']UsernameText["'][^>]*>([^<]+)</i)?.[1];
     if (userMatch) meta.artist = `@${decodeHtmlEntities(userMatch).replace(/^@/, '')}`;
   }
@@ -266,7 +369,63 @@ export function extractInstagramEmbedMedia(
       lowerHtml.includes('sorry, this page isn') ||
       lowerHtml.includes('watch on instagram'));
 
-  return { ...meta, videos, isPrivateOrLoginWall };
+  return { ...meta, videos, audios, isPrivateOrLoginWall };
+}
+
+async function fetchInstagramPublicGraphQL(
+  shortcode: string,
+  headers: Record<string, string>,
+  signal?: AbortSignal
+): Promise<any | null> {
+  const docIds = ['8845758582119845', '10015901848480474'];
+  const variables = JSON.stringify({
+    shortcode,
+    fetch_tagged_user_count: null,
+    hoisted_comment_id: null,
+    hoisted_reply_id: null,
+  });
+
+  for (const docId of docIds) {
+    if (signal?.aborted) return null;
+    const body = new URLSearchParams({
+      av: '0',
+      __d: 'www',
+      __user: '0',
+      __a: '1',
+      lsd: 'AVqbxe3J_YA',
+      fb_api_caller_class: 'RelayModern',
+      fb_api_req_friendly_name: 'PolarisPostActionLoadPostQueryQuery',
+      variables,
+      doc_id: docId,
+    }).toString();
+
+    const json = await fetchJsonSafe(
+      'https://www.instagram.com/graphql/query',
+      {
+        method: 'POST',
+        headers: {
+          ...headers,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: '*/*',
+          'X-IG-App-ID': '936619743392459',
+          'X-FB-LSD': 'AVqbxe3J_YA',
+          'X-ASBD-ID': '129477',
+          Origin: 'https://www.instagram.com',
+          Referer: `https://www.instagram.com/p/${shortcode}/`,
+          'Sec-Fetch-Site': 'same-origin',
+          'Sec-Fetch-Mode': 'cors',
+        },
+        body,
+      },
+      5200,
+      signal
+    );
+
+    if (json?.data?.xdt_shortcode_media) {
+      return json.data.xdt_shortcode_media;
+    }
+  }
+  return null;
 }
 
 export const instagramExtractor: PlatformExtractor = {
@@ -294,15 +453,22 @@ export const instagramExtractor: PlatformExtractor = {
 
     onStatus?.('جاري استخراج فيديو إنستغرام...', 'Extracting Instagram Reel / Video...');
 
-    const mobileHeaders = getDefaultMobileHeaders();
-    const desktopHeaders = getDefaultDesktopHeaders();
+    const mobileHeaders = {
+      ...getDefaultMobileHeaders(),
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    };
+    const desktopHeaders = {
+      ...getDefaultDesktopHeaders(),
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    };
     const embedSegment = parsed.kind === 'reel' ? 'reel' : 'p';
-    const embedUrl = `https://www.instagram.com/${embedSegment}/${parsed.shortcode}/embed/captioned/`;
+    const embedCaptionedUrl = `https://www.instagram.com/${embedSegment}/${parsed.shortcode}/embed/captioned/`;
     const postUrl = `https://www.instagram.com/${embedSegment}/${parsed.shortcode}/`;
 
-    // Race Embed captioned page + public JSON endpoint concurrently
-    const [embedHtml, postJson, postHtml] = await Promise.all([
-      fetchTextSafe(embedUrl, { headers: desktopHeaders }, 6500, signal),
+    // Tier 1: Race Embed Captioned (mobile headers) + Public Web GraphQL + legacy ?__a=1 concurrently
+    const [embedMobileHtml, graphqlMedia, postJson] = await Promise.all([
+      fetchTextSafe(embedCaptionedUrl, { headers: mobileHeaders }, 6000, signal),
+      fetchInstagramPublicGraphQL(parsed.shortcode, desktopHeaders, signal),
       fetchJsonSafe(
         `https://www.instagram.com/p/${parsed.shortcode}/?__a=1&__d=dis`,
         {
@@ -315,49 +481,84 @@ export const instagramExtractor: PlatformExtractor = {
         4500,
         signal
       ),
-      fetchTextSafe(postUrl, { headers: mobileHeaders }, 5500, signal),
     ]);
 
     const allVideos: RawVideoInput[] = [];
-    let title = '';
-    let artist = '';
-    let thumbnail = '';
-    let durationMs = 20000;
+    const allAudios: RawAudioInput[] = [];
+    const meta: IgCollectedMeta = {};
     let sawPrivateWall = false;
 
-    if (postJson) {
-      const meta: { title?: string; artist?: string; thumbnail?: string; durationMs?: number } = {};
-      collectInstagramMediaFromObject(postJson, allVideos, meta, mobileHeaders);
-      if (meta.title) title = meta.title;
-      if (meta.artist) artist = meta.artist;
-      if (meta.thumbnail) thumbnail = meta.thumbnail;
-      if (meta.durationMs) durationMs = meta.durationMs;
+    const mergeMeta = (src: IgCollectedMeta) => {
+      if (!meta.title && src.title) meta.title = src.title;
+      if (!meta.artist && src.artist) meta.artist = src.artist;
+      if (!meta.thumbnail && src.thumbnail) meta.thumbnail = src.thumbnail;
+      if (!meta.durationMs && src.durationMs) meta.durationMs = src.durationMs;
+      if (!meta.musicTitle && src.musicTitle) meta.musicTitle = src.musicTitle;
+      if (!meta.musicArtist && src.musicArtist) meta.musicArtist = src.musicArtist;
+    };
+
+    if (graphqlMedia) {
+      const m: IgCollectedMeta = {};
+      collectInstagramMediaFromObject(graphqlMedia, allVideos, allAudios, m, mobileHeaders);
+      mergeMeta(m);
     }
 
-    if (embedHtml) {
-      const emb = extractInstagramEmbedMedia(embedHtml, mobileHeaders);
+    if (embedMobileHtml) {
+      const emb = extractInstagramEmbedMedia(embedMobileHtml, mobileHeaders);
       allVideos.push(...emb.videos);
-      if (!title && emb.title) title = emb.title;
-      if (!artist && emb.artist) artist = emb.artist;
-      if (!thumbnail && emb.thumbnail) thumbnail = emb.thumbnail;
-      if (emb.durationMs) durationMs = emb.durationMs;
+      allAudios.push(...emb.audios);
+      mergeMeta(emb);
       if (emb.isPrivateOrLoginWall) sawPrivateWall = true;
     }
 
-    if (allVideos.length === 0 && postHtml) {
-      const pageRes = extractInstagramEmbedMedia(postHtml, mobileHeaders);
-      allVideos.push(...pageRes.videos);
-      if (!title && pageRes.title) title = pageRes.title;
-      if (!artist && pageRes.artist) artist = pageRes.artist;
-      if (!thumbnail && pageRes.thumbnail) thumbnail = pageRes.thumbnail;
-      if (pageRes.isPrivateOrLoginWall) sawPrivateWall = true;
+    if (postJson) {
+      const m: IgCollectedMeta = {};
+      collectInstagramMediaFromObject(postJson, allVideos, allAudios, m, mobileHeaders);
+      mergeMeta(m);
+    }
+
+    // Tier 2: Desktop embed + mobile post HTML fallback if Tier 1 returned 0 videos
+    if (allVideos.length === 0) {
+      const [embedDesktopHtml, postHtml] = await Promise.all([
+        fetchTextSafe(embedCaptionedUrl, { headers: desktopHeaders }, 5500, signal),
+        fetchTextSafe(postUrl, { headers: mobileHeaders }, 5500, signal),
+      ]);
+      for (const html of [embedDesktopHtml, postHtml]) {
+        if (!html) continue;
+        const pageRes = extractInstagramEmbedMedia(html, mobileHeaders);
+        allVideos.push(...pageRes.videos);
+        allAudios.push(...pageRes.audios);
+        mergeMeta(pageRes);
+        if (pageRes.isPrivateOrLoginWall) sawPrivateWall = true;
+      }
+    }
+
+    // Tier 3: Silent cloud fallback when Instagram enforces IP/auth blocks
+    if (allVideos.length === 0) {
+      const fallback = await resolveViaSilentFallback(postUrl, signal);
+      if (fallback) {
+        allVideos.push(...fallback.videos);
+        if (fallback.audioUrl) {
+          allAudios.push({
+            url: fallback.audioUrl,
+            mimeType: 'audio/mp4',
+            ext: 'm4a',
+            bitrateKbps: 128,
+            label: 'Raw M4A (AAC)',
+            headers: mobileHeaders,
+          });
+        }
+        if (!meta.thumbnail && fallback.thumbnail) meta.thumbnail = fallback.thumbnail;
+        if (!meta.title && fallback.title) meta.title = fallback.title;
+        if (!meta.artist && fallback.artist) meta.artist = fallback.artist;
+      }
     }
 
     const rankedVideos = rankVideoVariantsForIOS(allVideos);
     if (rankedVideos.length === 0) {
       if (sawPrivateWall) {
         throw new Error(
-          'هذا المنشور من حساب خاص أو يتطلب تسجيل الدخول في إنستغرام ولا يمكن سحبه برابط عام.'
+          'هذا المنشور من حساب خاص أو مقيد بتسجيل الدخول في إنستغرام ولا يمكن سحبه برابط عام.'
         );
       }
       throw new Error(
@@ -366,24 +567,29 @@ export const instagramExtractor: PlatformExtractor = {
     }
 
     const topVid = rankedVideos[0];
-    const bestAudio = selectBestRawAudioVariant(
-      [
-        {
-          url: topVid.candidate.url,
-          mimeType: 'video/mp4',
-          ext: 'mp4',
-          bitrateKbps: 128,
-          label: 'Instagram Reel Audio (Raw MP4 Track)',
-          headers: mobileHeaders,
-        },
-      ],
-      { isStudioMaster: false, matchMethod: 'direct' }
-    );
+    const audioCandidates: RawAudioInput[] = [
+      ...allAudios,
+      {
+        url: topVid.candidate.url,
+        mimeType: 'video/mp4',
+        ext: 'mp4',
+        bitrateKbps: 128,
+        label: 'Raw Audio (AAC)',
+        headers: mobileHeaders,
+      },
+    ];
 
+    const bestAudio = selectBestRawAudioVariant(audioCandidates, {
+      isStudioMaster: false,
+      matchMethod: 'direct',
+    });
+
+    const preferredTitle = meta.musicTitle || meta.title || '';
+    const preferredArtist = meta.musicArtist || meta.artist || 'Instagram';
     const safeTitle =
-      title.length > 74
-        ? `${title.slice(0, 74).trim()}...`
-        : title || `Instagram Reel ${parsed.shortcode.slice(0, 6)}`;
+      preferredTitle.length > 74
+        ? `${preferredTitle.slice(0, 74).trim()}...`
+        : preferredTitle || `Instagram Reel ${parsed.shortcode.slice(0, 6)}`;
 
     return {
       contentId: `ig_${parsed.shortcode || safeShortHash(normalized.finalUrl)}`,
@@ -392,12 +598,12 @@ export const instagramExtractor: PlatformExtractor = {
       canonicalUrl: postUrl,
       contentKind: 'video_with_audio',
       title: safeTitle,
-      artist: artist || 'Instagram Creator',
-      thumbnail,
-      durationMs: Math.max(1000, durationMs),
+      artist: preferredArtist,
+      thumbnail: meta.thumbnail || '',
+      durationMs: Math.max(1000, meta.durationMs || 20000),
       videoVariants: rankedVideos,
       bestAudio,
-      qualitySummary: `${rankedVideos.map((v) => v.shortLabel).slice(0, 3).join(' • ')} + Raw Audio`,
+      qualitySummary: `${rankedVideos.map((v) => v.shortLabel).slice(0, 2).join(' • ')} + Audio`,
       resolvedAtMs: Date.now(),
     };
   },

@@ -88,9 +88,10 @@ export const LiquidProfileAvatar: React.FC<LiquidProfileAvatarProps> = React.mem
               width: size,
               height: size,
               borderRadius: radius,
+              overflow: 'hidden',
               borderColor: isDark
-                ? 'rgba(255, 255, 255, 0.28)'
-                : 'rgba(255, 255, 255, 0.92)',
+                ? 'rgba(255, 255, 255, 0.10)'
+                : 'rgba(255, 255, 255, 0.45)',
             },
           ]}
         >
@@ -135,7 +136,7 @@ export const LiquidProfileAvatar: React.FC<LiquidProfileAvatarProps> = React.mem
 
           {/* Subtle top specular glass sheen */}
           <LinearGradient
-            colors={['rgba(255,255,255,0.40)', 'transparent']}
+            colors={[isDark ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.35)', 'transparent']}
             locations={[0, 0.5]}
             style={StyleSheet.absoluteFill}
             pointerEvents="none"
@@ -148,7 +149,7 @@ export const LiquidProfileAvatar: React.FC<LiquidProfileAvatarProps> = React.mem
               {
                 borderRadius: radius,
                 borderColor: isDark
-                  ? 'rgba(255, 255, 255, 0.24)'
+                  ? 'rgba(255, 255, 255, 0.10)'
                   : 'rgba(0, 0, 0, 0.08)',
               },
             ]}

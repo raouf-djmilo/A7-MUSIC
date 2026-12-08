@@ -20,7 +20,7 @@ export const APPLE_HEADER_METRICS = {
   topPaddingExtra: 6,
   bottomPadding: 10,
   titleSize: 32,
-  avatarSize: 38,
+  avatarSize: 36,
 };
 
 export const APPLE_LIQUID_COLORS = {

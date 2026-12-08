@@ -538,6 +538,23 @@ export const LibrarySectionScreen: React.FC<LibrarySectionScreenProps> = React.m
           isSelectMode={isSelectMode}
           onToggleSelectMode={handleToggleSelectMode}
           hideLargeTitle={section === 'downloaded'}
+          compactMenuMode={section === 'downloaded'}
+          centerComponent={
+            section === 'downloaded' ? (
+              <DownloadedLiquidGlassBar
+                inlineInHeader
+                activeTab={downloadTab}
+                onChangeTab={(nextTab) => {
+                  setIsSelectMode(false);
+                  setSelectedIds([]);
+                  setDownloadTab(nextTab);
+                }}
+                isDark={isDark}
+                isAr={isAr}
+                isLandscape={isLandscape}
+              />
+            ) : undefined
+          }
         />
 
         {/* Slim Multi-Select Bar on Downloaded Screen */}
@@ -1046,18 +1063,6 @@ export const LibrarySectionScreen: React.FC<LibrarySectionScreenProps> = React.m
                     onOpenQueueManager={() => onOpenQueueManager?.()}
                   />
 
-                  {/* Compact Icon-Only Apple Liquid Glass Switch (matches Player top pill) */}
-                  <DownloadedLiquidGlassBar
-                    activeTab={downloadTab}
-                    onChangeTab={(nextTab) => {
-                      setIsSelectMode(false);
-                      setSelectedIds([]);
-                      setDownloadTab(nextTab);
-                    }}
-                    isDark={isDark}
-                    isLandscape={isLandscape}
-                  />
-
                   {/* Isolated Play / Shuffle ONLY for Audio tabs (App Music / Imported) */}
                   {downloadTab !== 'videos' && activeSegmentDownloads.length > 0 && !isSelectMode && (
                     <View style={[styles.quickPlayRow, { flexDirection: rowDirection }]}>
@@ -1136,11 +1141,11 @@ export const LibrarySectionScreen: React.FC<LibrarySectionScreenProps> = React.m
                           : 'Songs you download inside A7 Music appear here for offline playback.'
                         : downloadTab === 'imported'
                           ? isAr
-                            ? 'اضغط زر (+) في الأعلى لاستيراد أغنية أو ألبوم أو قائمة من Spotify أو Apple Music.'
-                            : 'Tap (+) in the top bar to import songs, albums, or playlists from Spotify or Apple Music.'
+                            ? 'اضغط زر (⋯) في الأعلى لاستيراد أغنية أو ألبوم أو قائمة من Spotify أو Apple Music.'
+                            : 'Tap (⋯) in the top bar to import songs, albums, or playlists from Spotify or Apple Music.'
                           : isAr
-                            ? 'اضغط زر (+) في الأعلى لتحميل فيديوهات من Instagram أو Facebook أو TikTok أو X أو Pinterest.'
-                            : 'Tap (+) in the top bar to save videos from Instagram, Facebook, TikTok, X, or Pinterest.'}
+                            ? 'اضغط زر (⋯) في الأعلى لتحميل فيديوهات من Instagram أو Facebook أو Snapchat أو TikTok أو X أو Pinterest.'
+                            : 'Tap (⋯) in the top bar to save videos from Instagram, Facebook, Snapchat, TikTok, X, or Pinterest.'}
                     </Text>
                     {downloadTab !== 'app_music' && onOpenLinkDownloader && (
                       <TouchableOpacity

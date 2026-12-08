@@ -35,6 +35,7 @@ const SHORTENER_HOSTS = new Set([
   'spoti.fi',
   'fb.watch',
   'instagr.am',
+  't.snapchat.com',
   'on.soundcloud.com',
 ]);
 
@@ -59,7 +60,7 @@ export function extractUrlFromText(rawInput: string): string | null {
 
   // Support bare domain pasted without protocol (e.g., "youtu.be/xyz", "tiktok.com/@a/video/1")
   const bareMatch = trimmed.match(
-    /\b((?:www\.|m\.|vm\.|vt\.|music\.|open\.)?(?:youtube\.com|youtu\.be|tiktok\.com|spotify\.com|spotify\.link|spoti\.fi|apple\.com|x\.com|twitter\.com|fxtwitter\.com|vxtwitter\.com|pinterest\.[a-z.]+|pin\.it|instagram\.com|instagr\.am|threads\.net|facebook\.com|fb\.watch|snapchat\.com|t\.me|soundcloud\.com)\/[^\s"'<>)\]]+)/i
+    /\b((?:www\.|m\.|vm\.|vt\.|music\.|open\.|t\.|story\.)?(?:youtube\.com|youtu\.be|tiktok\.com|spotify\.com|spotify\.link|spoti\.fi|apple\.com|x\.com|twitter\.com|fxtwitter\.com|vxtwitter\.com|pinterest\.[a-z.]+|pin\.it|instagram\.com|instagr\.am|threads\.net|facebook\.com|fb\.watch|snapchat\.com|t\.me|soundcloud\.com)\/[^\s"'<>)\]]+)/i
   );
   if (bareMatch?.[1]) {
     return `https://${bareMatch[1].replace(/[.,!?;:]+$/, '')}`;
@@ -146,24 +147,60 @@ export function cleanTrackingParameters(urlStr: string): string {
 function shouldUnshortenHost(hostname: string, urlStr: string): boolean {
   const lower = hostname.toLowerCase().replace(/^www\./, '');
   if (SHORTENER_HOSTS.has(lower)) return true;
-  // Unshorten Facebook & Instagram share links (/share/v/, /share/r/, /share/reel/)
+  // Unshorten Facebook & Instagram share links (/share/v/..., /share/r/..., /share/p/..., /share/<code>)
   if (
-    (lower === 'facebook.com' || lower === 'm.facebook.com' || lower === 'instagram.com') &&
-    /\/share\/[a-z0-9_-]+\//i.test(urlStr)
+    (lower === 'facebook.com' ||
+      lower === 'm.facebook.com' ||
+      lower === 'web.facebook.com' ||
+      lower === 'instagram.com' ||
+      lower === 'm.instagram.com') &&
+    /\/share\/[a-z0-9_-]+/i.test(urlStr)
   ) {
+    return true;
+  }
+  // Unshorten Snapchat /t/ short share links
+  if ((lower === 'snapchat.com' || lower.endsWith('.snapchat.com')) && /\/t\/[a-z0-9_-]+/i.test(urlStr)) {
     return true;
   }
   return false;
 }
 
 /**
- * Resolves redirect short links (vm.tiktok.com, pin.it, t.co, spotify.link) safely with AbortController.
+ * Unwraps `/login/?next=<encoded>` redirects that Facebook/Instagram sometimes insert
+ * when following `/share/...` links without cookies.
+ */
+function unwrapLoginNextUrl(candidateUrl: string): string {
+  try {
+    const parsed = new URL(candidateUrl);
+    if (/\/(?:login|accounts\/login)/i.test(parsed.pathname)) {
+      const nextParam = parsed.searchParams.get('next');
+      if (nextParam) {
+        const decoded = decodeURIComponent(nextParam);
+        if (decoded.startsWith('http://') || decoded.startsWith('https://')) {
+          return decoded;
+        }
+        if (decoded.startsWith('/')) {
+          return `${parsed.origin}${decoded}`;
+        }
+      }
+    }
+  } catch {
+    // Ignore parse error
+  }
+  return candidateUrl;
+}
+
+/**
+ * Resolves redirect short links (vm.tiktok.com, pin.it, t.co, fb.watch, t.snapchat.com,
+ * facebook.com/share/..., instagram.com/share/...) safely with AbortController.
  */
 async function unshortenUrl(urlStr: string, signal?: AbortSignal): Promise<string> {
   const rules = getExtractorRulesSync();
-  const ua = rules.userAgents?.mobileSafari || 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X)';
+  const ua =
+    rules.userAgents?.desktopChrome ||
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5500);
+  const timer = setTimeout(() => controller.abort(), 6000);
 
   const onExternalAbort = () => controller.abort();
   signal?.addEventListener('abort', onExternalAbort, { once: true });
@@ -175,11 +212,33 @@ async function unshortenUrl(urlStr: string, signal?: AbortSignal): Promise<strin
       signal: controller.signal,
       headers: {
         'User-Agent': ua,
-        Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Sec-Fetch-Dest': 'document',
+        'Sec-Fetch-Mode': 'navigate',
+        'Sec-Fetch-Site': 'none',
       },
     });
-    if (res.url && res.url.startsWith('http') && res.url !== urlStr) {
-      return res.url;
+    if (res.url && res.url.startsWith('http')) {
+      const unwrapped = unwrapLoginNextUrl(res.url);
+      if (unwrapped !== urlStr && !/\/(?:login|accounts\/login)/i.test(unwrapped)) {
+        return unwrapped;
+      }
+      // If still on /share/ or login interstitial, inspect HTML canonical / og:url
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('text/html')) {
+        const html = (await res.text().catch(() => '')).slice(0, 12000);
+        const canon =
+          html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i)?.[1] ||
+          html.match(/<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+          html.match(/http-equiv=["']refresh["'][^>]+url=([^"';\s]+)/i)?.[1];
+        if (canon && canon.startsWith('http') && !/\/(?:login|accounts\/login)/i.test(canon)) {
+          return canon.replace(/&amp;/g, '&');
+        }
+      }
+      if (unwrapped !== urlStr) {
+        return unwrapped;
+      }
     }
     return urlStr;
   } catch {

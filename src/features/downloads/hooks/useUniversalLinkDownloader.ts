@@ -305,28 +305,39 @@ export function useUniversalLinkDownloader(
               ? 'app_music'
               : 'imported';
 
-        if (saveDestination === 'files' && res.exportedToFiles) {
+        if (saveDestination === 'both' && (res.savedToPhotos || res.exportedToFiles)) {
           ToastManager.show({
-            title: isAr ? 'جاهز للحفظ في الملفات' : 'Ready to Save to Files',
+            title:
+              res.savedToPhotos && res.exportedToFiles
+                ? isAr
+                  ? 'تم الحفظ في الصور والملفات'
+                  : 'Saved to Photos & Files'
+                : res.savedToPhotos
+                  ? isAr
+                    ? 'تم الحفظ في الصور'
+                    : 'Saved to Photos'
+                  : isAr
+                    ? 'تم الحفظ في الملفات'
+                    : 'Saved to Files',
+            subtitle: media.title,
+            icon: 'layers-outline',
+            duration: 2800,
+          });
+          onDownloadCompleted?.(targetTab);
+        } else if (saveDestination === 'files' && res.exportedToFiles) {
+          ToastManager.show({
+            title: isAr ? 'تم الحفظ في تطبيق الملفات' : 'Saved to Files (A7 MUSIC)',
             subtitle: media.title,
             icon: 'folder-outline',
             duration: 2600,
           });
         } else if (saveDestination === 'photos' && res.savedToPhotos) {
           ToastManager.show({
-            title: isAr ? 'تم الحفظ في معرض الصور' : 'Saved to iPhone Photos',
+            title: isAr ? 'تم الحفظ في معرض الصور' : 'Saved to Photos',
             subtitle: media.title,
             icon: 'images-outline',
             duration: 2800,
           });
-        } else if (res.savedToPhotos) {
-          ToastManager.show({
-            title: isAr ? 'تم التحميل والحفظ في الصور' : 'Downloaded & Saved to Photos',
-            subtitle: media.title,
-            icon: 'checkmark-circle',
-            duration: 2800,
-          });
-          onDownloadCompleted?.(targetTab);
         } else {
           ToastManager.show({
             title: isAr ? 'اكتمل التنزيل بنجاح' : 'Download Complete',

@@ -32,7 +32,9 @@ import {
   downloadFileWithBackgroundSession,
   pauseBackgroundFileDownload,
   resumeBackgroundFileDownload,
+  saveLocalMediaToFilesApp,
   saveLocalVideoToPhotos,
+  saveVideoToPhotosAndFiles,
   shareLocalMediaFile,
   type BackgroundDownloadError,
 } from '../features/downloads/core/mediaExportService';
@@ -906,7 +908,7 @@ try {
   private async executeJsBackgroundDownload(
   payload: ResolvedMediaDownloadRequest,
   pushUiStatus: (partial: Partial<DownloadProgressState>) => void
-  ): Promise < { savedTrack: DownloadedTrack | null; savedToPhotos: boolean } > {
+  ): Promise < { savedTrack: DownloadedTrack | null; savedToPhotos: boolean; exportedToFiles?: boolean } > {
   const contentId = payload.contentId.trim();
   await ensureJsFallbackDirs();
 
@@ -1084,10 +1086,12 @@ try {
   ]);
 
   let savedToPhotos = false;
+  let exportedToFiles = false;
   if(payload.saveDestination === 'both' && videoLocalUri) {
   try {
-    await saveLocalVideoToPhotos(videoLocalUri);
-    savedToPhotos = true;
+    const bothRes = await saveVideoToPhotosAndFiles(videoLocalUri, payload.title);
+    savedToPhotos = bothRes.savedToPhotos;
+    exportedToFiles = bothRes.savedToFiles;
   } catch {
     // Non-fatal: still persisted inside A7 Library
   }
@@ -1154,7 +1158,7 @@ setTimeout(() => {
   this.clearActiveTaskUi(contentId);
 }, 900);
 
-return { savedTrack, savedToPhotos };
+return { savedTrack, savedToPhotos, exportedToFiles };
   }
 
   /**
@@ -1412,15 +1416,12 @@ if (payload.saveDestination === 'files') {
       throw lastErr || new Error('تعذر تحميل الملف للحفظ في تطبيق الملفات.');
     }
 
-    const mimeType =
-      isVideoExport || resolvedExt === 'mp4'
-        ? 'video/mp4'
-        : resolvedExt === 'mp3'
-          ? 'audio/mpeg'
-          : 'audio/mp4';
-
-    pushUiStatus({ status: 'downloading', progress: 0.98 });
-    await shareLocalMediaFile(downloadedUri, mimeType);
+    pushUiStatus({ status: 'downloading', progress: 0.96 });
+    await saveLocalMediaToFilesApp(
+      downloadedUri,
+      payload.title,
+      isVideoExport ? 'mp4' : resolvedExt
+    );
     pushUiStatus({ status: 'completed', progress: 1 });
 
     setTimeout(() => {
@@ -1556,13 +1557,15 @@ try {
     }
   }
   let savedToPhotos = false;
+  let exportedToFiles = false;
 
   if (payload.saveDestination === 'both' && storedRaw.videoLocalPath) {
     try {
-      await saveLocalVideoToPhotos(storedRaw.videoLocalPath);
-      savedToPhotos = true;
+      const bothRes = await saveVideoToPhotosAndFiles(storedRaw.videoLocalPath, payload.title);
+      savedToPhotos = bothRes.savedToPhotos;
+      exportedToFiles = bothRes.savedToFiles;
     } catch {
-      // Non-fatal: file is safely persisted in A7 Library even if Photos permission was declined
+      // Non-fatal: file is safely persisted in A7 Library even if export failed
     }
   }
 
@@ -1600,7 +1603,7 @@ try {
     this.clearActiveTaskUi(contentId);
   }, 900);
 
-  return { savedTrack, savedToPhotos };
+  return { savedTrack, savedToPhotos, exportedToFiles };
 } catch (error: any) {
   const msg = String(error?.message || error || '');
   if (error?.isPaused || msg.toLowerCase().includes('paused')) {

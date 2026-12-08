@@ -28,12 +28,14 @@ import { OfflineStatusBanner } from './src/components/OfflineStatusBanner';
 import { inspectOfflineStorage } from './src/services/downloadService';
 import { useUpdateStore, runSmartOtaMigrationIfNeeded } from './src/services/updateService';
 import { OtaUpdateProgressModal } from './src/components/OtaUpdateProgressModal';
+import { GlobalShareLinkBridge } from './src/features/downloads/components/GlobalShareLinkBridge';
 import {
   getNotifications,
   safeGetPermissionsAsync,
   safeRequestPermissionsAsync,
   safeSetNotificationHandler,
 } from './src/services/notificationService';
+import { initPushNotificationService } from './src/services/pushNotificationService';
 
 const AppContent = () => {
   const { theme, isDark } = useTheme();
@@ -61,6 +63,9 @@ const AppContent = () => {
 
       {/* ⚡ Professional OTA Update Progress & Restart Modal */}
       <OtaUpdateProgressModal />
+
+      {/* 🔗 Global iOS Share Extension & Deep-Link Download Sheet Bridge */}
+      <GlobalShareLinkBridge />
 
       <InAppToast
         ref={(r) => {
@@ -129,6 +134,8 @@ export default function App() {
       }
     });
 
+    const cleanupPushNotifications = initPushNotificationService();
+
     let lastForegroundOtaCheck = Date.now();
 
     // 🚀 Enable Background Audio & Professional Mode (SetupService first so TrackPlayer is 100% ready at 0ms)
@@ -194,6 +201,7 @@ export default function App() {
       clearTimeout(otaTimer);
       clearTimeout(permissionTimer);
       notifSub?.remove?.();
+      cleanupPushNotifications();
       appStateSubscription.remove();
     };
   }, []);

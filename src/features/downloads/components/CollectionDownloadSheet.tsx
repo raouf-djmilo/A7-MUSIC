@@ -233,18 +233,19 @@ export const CollectionDownloadSheet: React.FC<CollectionDownloadSheetProps> = R
             style={[
               styles.sheet,
               {
-                maxWidth: isLandscape ? 520 : undefined,
-                width: isLandscape ? '88%' : '100%',
-                alignSelf: isLandscape ? 'center' : 'stretch',
-                maxHeight: Math.min(height * 0.88, 720),
-                borderColor: palette.glassBorder,
-                paddingBottom: Math.max(insets.bottom, 16) + 8,
+                maxWidth: isLandscape ? 520 : 420,
+                width: '100%',
+                alignSelf: 'center',
+                maxHeight: Math.min(height * 0.84, 680),
+                borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(255, 255, 255, 0.45)',
+                paddingTop: 16,
+                paddingBottom: 16,
               },
             ]}
           >
             <BlurView
               intensity={Platform.OS === 'ios' ? 78 : 42}
-              tint={isDark ? 'systemMaterialDark' : 'systemMaterialLight'}
+              tint={isDark ? 'systemChromeMaterialDark' : 'systemMaterialLight'}
               style={StyleSheet.absoluteFill}
             />
             <View
@@ -252,16 +253,11 @@ export const CollectionDownloadSheet: React.FC<CollectionDownloadSheetProps> = R
                 StyleSheet.absoluteFill,
                 {
                   backgroundColor: isDark
-                    ? 'rgba(16, 18, 26, 0.82)'
-                    : 'rgba(255, 255, 255, 0.90)',
+                    ? 'rgba(20, 20, 24, 0.72)'
+                    : 'rgba(255, 255, 255, 0.86)',
                 },
               ]}
             />
-
-            {/* Drag Handle */}
-            <View style={styles.handleWrap}>
-              <View style={[styles.handleBar, { backgroundColor: palette.hairline }]} />
-            </View>
 
             {/* Hero Header */}
             <View
@@ -468,13 +464,14 @@ const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(0, 0, 0, 0.56)',
-    justifyContent: 'flex-end',
-    padding: 12,
+    justifyContent: 'center',
+    paddingHorizontal: 20,
   },
   sheet: {
-    borderRadius: 28,
+    borderRadius: 26,
+    borderCurve: 'continuous',
     overflow: 'hidden',
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: 1,
   },
   handleWrap: {
     alignItems: 'center',

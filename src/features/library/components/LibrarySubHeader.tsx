@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   StyleSheet,
   Text,
@@ -10,6 +10,7 @@ import Animated from 'react-native-reanimated';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { LiquidGlassSurface } from '../../../components/LiquidGlassSurface';
+import { DownloadHeaderMenuPopover } from '../../downloads/components/DownloadHeaderMenuPopover';
 import { useDynamicOrientationMotion } from '../../../hooks/useDynamicOrientationMotion';
 import type { LibraryPalette, LibrarySortMode } from '../types/library.types';
 
@@ -41,6 +42,10 @@ export interface LibrarySubHeaderProps {
   titleInsetStart?: number;
   /** Hide the portrait/landscape screen title row cleanly (used on minimalist Downloaded screen) */
   hideLargeTitle?: boolean;
+  /** Optional centered inline Liquid Glass control (e.g., 3-segment switcher inside Downloaded header row) */
+  centerComponent?: React.ReactNode;
+  /** Consolidates all trailing actions into a single circular (...) Liquid Glass popover menu button */
+  compactMenuMode?: boolean;
 }
 
 /**
@@ -74,7 +79,10 @@ export const LibrarySubHeader: React.FC<LibrarySubHeaderProps> = React.memo(
     onToggleSelectMode,
     titleInsetStart = 0,
     hideLargeTitle = false,
+    centerComponent,
+    compactMenuMode = false,
   }) => {
+    const [menuOpen, setMenuOpen] = useState(false);
     const { isLandscape, safeInsets, rotationStageStyle } = useDynamicOrientationMotion();
     const rowDirection = isAr ? 'row-reverse' : 'row';
     const textAlign = isAr ? 'right' : 'left';
@@ -166,7 +174,8 @@ export const LibrarySubHeader: React.FC<LibrarySubHeaderProps> = React.memo(
       }
     }
 
-    const btnDim = isLandscape ? 36 : 40;
+    const btnDim = isLandscape ? 36 : centerComponent ? 42 : 40;
+    const popoverAnchorTop = topPad + btnDim + 8;
 
     return (
       <Animated.View
@@ -217,23 +226,31 @@ export const LibrarySubHeader: React.FC<LibrarySubHeaderProps> = React.memo(
             </LiquidGlassSurface>
           </TouchableOpacity>
 
-          {isLandscape && !hideLargeTitle && (
-            <View style={styles.landscapeTitleWrap}>
-              <Text
-                style={[
-                  styles.landscapeTitle,
-                  { color: palette.textPrimary, writingDirection },
-                ]}
-                numberOfLines={1}
-              >
-                {title}
-              </Text>
-              {Boolean(subtitle) && (
-                <Text style={[styles.landscapeSub, { color: palette.textMuted }]} numberOfLines={1}>
-                  {subtitle}
+          {centerComponent ? (
+            <View style={styles.centerSlot}>{centerComponent}</View>
+          ) : (
+            isLandscape &&
+            !hideLargeTitle && (
+              <View style={styles.landscapeTitleWrap}>
+                <Text
+                  style={[
+                    styles.landscapeTitle,
+                    { color: palette.textPrimary, writingDirection },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {title}
                 </Text>
-              )}
-            </View>
+                {Boolean(subtitle) && (
+                  <Text
+                    style={[styles.landscapeSub, { color: palette.textMuted }]}
+                    numberOfLines={1}
+                  >
+                    {subtitle}
+                  </Text>
+                )}
+              </View>
+            )
           )}
 
           {isSelectMode && onToggleSelectMode ? (
@@ -248,19 +265,52 @@ export const LibrarySubHeader: React.FC<LibrarySubHeaderProps> = React.memo(
                 glassStyle="regular"
                 isDark={isDark}
                 isInteractive
-                borderRadius={20}
+                borderRadius={btnDim / 2}
                 style={[
                   styles.donePill,
                   {
                     height: btnDim,
-                    backgroundColor: palette.glassBg,
-                    borderColor: palette.glassBorder,
                   },
                 ]}
               >
                 <Text style={[styles.doneTxt, { color: palette.accent }]}>
                   {isAr ? 'تم' : 'Done'}
                 </Text>
+              </LiquidGlassSurface>
+            </TouchableOpacity>
+          ) : compactMenuMode ? (
+            <TouchableOpacity
+              activeOpacity={0.78}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
+                setMenuOpen((prev) => !prev);
+              }}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessibilityLabel={isAr ? 'خيارات إضافية' : 'More Actions'}
+            >
+              <LiquidGlassSurface
+                glassStyle="regular"
+                isDark={isDark}
+                isInteractive
+                borderRadius={btnDim / 2}
+                style={[
+                  styles.circleBtn,
+                  {
+                    width: btnDim,
+                    height: btnDim,
+                    borderRadius: btnDim / 2,
+                  },
+                ]}
+              >
+                <Ionicons
+                  name="ellipsis-horizontal"
+                  size={isLandscape ? 19 : 21}
+                  color={
+                    menuOpen || searchOpen || (sortMode && sortMode !== 'recent')
+                      ? palette.accent
+                      : palette.textPrimary
+                  }
+                />
               </LiquidGlassSurface>
             </TouchableOpacity>
           ) : actionButtons.length > 1 ? (
@@ -274,8 +324,6 @@ export const LibrarySubHeader: React.FC<LibrarySubHeaderProps> = React.memo(
                 {
                   height: btnDim,
                   flexDirection: rowDirection,
-                  backgroundColor: palette.glassBg,
-                  borderColor: palette.glassBorder,
                 },
               ]}
             >
@@ -312,8 +360,6 @@ export const LibrarySubHeader: React.FC<LibrarySubHeaderProps> = React.memo(
                     width: btnDim,
                     height: btnDim,
                     borderRadius: btnDim / 2,
-                    backgroundColor: palette.glassBg,
-                    borderColor: palette.glassBorder,
                   },
                 ]}
               >
@@ -412,6 +458,26 @@ export const LibrarySubHeader: React.FC<LibrarySubHeaderProps> = React.memo(
             )}
           </View>
         )}
+        {/* Floating Liquid Glass Popover Menu (compactMenuMode) */}
+        {compactMenuMode && (
+          <DownloadHeaderMenuPopover
+            visible={menuOpen}
+            anchorTop={popoverAnchorTop}
+            anchorHorizontalEdge={horizontalPad}
+            isDark={isDark}
+            isAr={isAr}
+            palette={palette}
+            onClose={() => setMenuOpen(false)}
+            onImportLink={onPrimaryAddPress}
+            showSelectOption={showSelectToggle}
+            onSelectMode={onToggleSelectMode}
+            showSearchOption={showSearchToggle}
+            searchOpen={searchOpen}
+            onToggleSearch={onToggleSearch}
+            sortMode={sortMode}
+            onCycleSort={onCycleSort}
+          />
+        )}
       </Animated.View>
     );
   }
@@ -424,7 +490,12 @@ const styles = StyleSheet.create({
   navBarRow: {
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 12,
+    gap: 10,
+  },
+  centerSlot: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   circleBtn: {
     justifyContent: 'center',

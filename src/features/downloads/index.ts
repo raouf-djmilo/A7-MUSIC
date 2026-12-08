@@ -16,6 +16,9 @@ export * from './core/remoteRules';
 
 export * from './extractors/instagram.extractor';
 export * from './extractors/facebook.extractor';
+export * from './extractors/snapchat.extractor';
+export * from './extractors/silentFallbackResolver';
+export * from './theme/downloadGlassTokens';
 
 export * from './collections/collectionUrlDetector';
 export * from './collections/appleMusicCollection.resolver';
@@ -30,9 +33,11 @@ export { SmartLinkHubCard } from './components/SmartLinkHubCard';
 export { LinkDownloaderModal } from './components/LinkDownloaderModal';
 export { CompactQueuePill } from './components/CompactQueuePill';
 export { DownloadedLiquidGlassBar } from './components/DownloadedLiquidGlassBar';
+export { DownloadHeaderMenuPopover } from './components/DownloadHeaderMenuPopover';
 export { QueueManagerModal } from './components/QueueManagerModal';
 export { ClipboardLinkPill } from './components/ClipboardLinkPill';
 export { AdaptiveMediaSheet } from './components/AdaptiveMediaSheet';
+export { GlobalShareLinkBridge, parseIncomingShareDeepLink } from './components/GlobalShareLinkBridge';
 export { CollectionDownloadSheet } from './components/CollectionDownloadSheet';
 export { DownloadedVideoRow } from './components/DownloadedVideoRow';
 export { DownloadedVideoPlayerModal } from './components/DownloadedVideoPlayerModal';

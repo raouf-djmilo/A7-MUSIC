@@ -2,6 +2,7 @@ import { appleMusicExtractor } from '../extractors/appleMusic.extractor';
 import { facebookExtractor } from '../extractors/facebook.extractor';
 import { instagramExtractor } from '../extractors/instagram.extractor';
 import { pinterestExtractor } from '../extractors/pinterest.extractor';
+import { snapchatExtractor } from '../extractors/snapchat.extractor';
 import { spotifyExtractor } from '../extractors/spotify.extractor';
 import { tiktokExtractor } from '../extractors/tiktok.extractor';
 import { twitterXExtractor } from '../extractors/twitterX.extractor';
@@ -21,6 +22,7 @@ const REGISTERED_EXTRACTORS: PlatformExtractor[] = [
   appleMusicExtractor,
   instagramExtractor,
   facebookExtractor,
+  snapchatExtractor,
   twitterXExtractor,
   pinterestExtractor,
 ];
@@ -110,11 +112,11 @@ export async function resolveMediaLink(
     const meta = getPlatformMeta(normalized.platform);
     if (meta && !meta.implemented) {
       throw new Error(
-        `منصة ${meta.nameAr} (${meta.name}) مجدولة في المرحلة القادمة. المنصات الجاهزة حالياً: YouTube، TikTok، Spotify، Apple Music، Instagram، Facebook، X، Pinterest.`
+        `منصة ${meta.nameAr} (${meta.name}) مجدولة في المرحلة القادمة. المنصات الجاهزة حالياً: YouTube، TikTok، Spotify، Apple Music، Instagram، Facebook، Snapchat، X، Pinterest.`
       );
     }
     throw new Error(
-      'هذا الرابط غير مدعوم حالياً. جرّب رابطاً من YouTube أو TikTok أو Spotify أو Apple Music أو Instagram أو Facebook أو X أو Pinterest.'
+      'هذا الرابط غير مدعوم حالياً. جرّب رابطاً من YouTube أو TikTok أو Spotify أو Apple Music أو Instagram أو Facebook أو Snapchat أو X أو Pinterest.'
     );
   }
 

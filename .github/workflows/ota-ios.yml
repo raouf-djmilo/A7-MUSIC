@@ -58,3 +58,15 @@ jobs:
           publish_dir: ./ota-out
           keep_files: true
           commit_message: "ota(ios): publish bundle ${{ github.sha }}"
+
+      - name: Send OTA Push Notification via Firebase
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          OTA_TITLE: ${{ github.event.inputs.title || '' }}
+        run: |
+          if [ -n "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            npm install --no-save firebase-admin
+            node .github/scripts/send-ota-push.mjs
+          else
+            echo "FIREBASE_SERVICE_ACCOUNT secret not set; skipping push notification."
+          fi

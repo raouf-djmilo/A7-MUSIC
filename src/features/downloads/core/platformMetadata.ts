@@ -88,7 +88,7 @@ export const PLATFORM_META_MAP: Record<SupportedPlatformId, PlatformVisualMeta> 
     nameAr: 'سناب شات',
     accentColor: '#FACC15',
     icon: 'logo-snapchat',
-    implemented: false,
+    implemented: true,
     defaultContentKind: 'video_with_audio',
   },
   telegram: {
@@ -136,6 +136,7 @@ export const PHASE_ONE_PLATFORMS: PlatformVisualMeta[] = [
   PLATFORM_META_MAP.apple_music,
   PLATFORM_META_MAP.instagram,
   PLATFORM_META_MAP.facebook,
+  PLATFORM_META_MAP.snapchat,
   PLATFORM_META_MAP.twitter_x,
   PLATFORM_META_MAP.pinterest,
 ];

@@ -3,6 +3,8 @@ import {
   Platform,
   Pressable,
   StyleSheet,
+  Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import Animated, {
@@ -30,10 +32,12 @@ const INNER_INSET = 3;
 const TAB_ORDER: Array<{
   id: DownloadSegmentTab;
   icon: 'musical-notes' | 'cloud-download' | 'videocam';
+  labelEn: string;
+  labelAr: string;
 }> = [
-  { id: 'app_music', icon: 'musical-notes' },
-  { id: 'imported', icon: 'cloud-download' },
-  { id: 'videos', icon: 'videocam' },
+  { id: 'app_music', icon: 'musical-notes', labelEn: 'Music', labelAr: 'موسيقى' },
+  { id: 'imported', icon: 'cloud-download', labelEn: 'Import', labelAr: 'مستورد' },
+  { id: 'videos', icon: 'videocam', labelEn: 'Video', labelAr: 'فيديو' },
 ];
 
 interface IconSegmentProps {
@@ -41,6 +45,7 @@ interface IconSegmentProps {
   isActive: boolean;
   isDark: boolean;
   iconName: 'musical-notes' | 'cloud-download' | 'videocam';
+  activeLabel: string;
   indicatorX: SharedValue<number>;
   segmentWidth: number;
   compact: boolean;
@@ -53,6 +58,7 @@ const IconSegmentItem: React.FC<IconSegmentProps> = React.memo(
     isActive,
     isDark,
     iconName,
+    activeLabel,
     indicatorX,
     segmentWidth,
     compact,
@@ -63,31 +69,46 @@ const IconSegmentItem: React.FC<IconSegmentProps> = React.memo(
       const dist = Math.abs(indicatorX.value - targetX);
       const focus = Math.max(0, 1 - dist / Math.max(1, segmentWidth * 0.85));
       return {
-        transform: [{ scale: 1 + focus * 0.08 }],
-        opacity: 0.54 + focus * 0.46,
+        transform: [{ scale: 1 + focus * 0.04 }],
+        opacity: 0.56 + focus * 0.44,
       };
     });
 
     const iconColor = isDark
       ? isActive
         ? '#FFFFFF'
-        : 'rgba(255, 255, 255, 0.58)'
+        : 'rgba(255, 255, 255, 0.62)'
       : isActive
         ? '#0F172A'
-        : 'rgba(15, 23, 42, 0.48)';
+        : 'rgba(15, 23, 42, 0.50)';
 
     return (
       <Pressable
         onPress={onPress}
         style={styles.segmentBtn}
-        hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+        hitSlop={{ top: 10, bottom: 10, left: 4, right: 4 }}
+        accessibilityLabel={activeLabel}
       >
         <Animated.View style={[styles.segmentInner, lensStyle]}>
           <Ionicons
             name={iconName}
-            size={compact ? 15 : 16}
+            size={compact ? 17 : 20}
             color={iconColor}
           />
+          {isActive && (
+            <Text
+              style={[
+                styles.activeLabelTxt,
+                {
+                  color: iconColor,
+                  fontSize: compact ? 10.5 : 11.5,
+                },
+              ]}
+              numberOfLines={1}
+            >
+              {activeLabel}
+            </Text>
+          )}
         </Animated.View>
       </Pressable>
     );
@@ -98,19 +119,34 @@ export interface DownloadedLiquidGlassBarProps {
   activeTab: DownloadSegmentTab;
   onChangeTab: (tab: DownloadSegmentTab) => void;
   isDark: boolean;
+  isAr?: boolean;
   isLandscape?: boolean;
+  /** When true, sits inline inside LibrarySubHeader between Back and Menu buttons */
+  inlineInHeader?: boolean;
 }
 
 /**
- * Compact Icon-Only Apple Liquid Glass 3-Segment Switch ([ ♫ ] | [ ☁ ] | [ 📹 ]):
- * Modeled directly on the Player screen's `MediaModeLiquidSwitch` — zero text,
- * zero numbers, pure frosted clear Liquid Glass calibrated for Dark & Light themes,
- * with draggable soft-body bubble physics and crisp spring detents.
+ * Enlarged Apple Liquid Glass 3-Segment Switch (42px height, 20px icons + active short label):
+ * - Mounted directly inside the single top header row between Back (<) and Menu (...)
+ * - Uses resilient LiquidGlassSurface so specular rim & depth never flatten after navigation
+ * - Supports draggable soft-body bubble physics with spring detents and Light/Dark calibration
  */
 export const DownloadedLiquidGlassBar: React.FC<DownloadedLiquidGlassBarProps> = React.memo(
-  ({ activeTab, onChangeTab, isDark, isLandscape = false }) => {
-    const pillWidth = isLandscape ? 140 : 158;
-    const pillHeight = isLandscape ? 30 : 34;
+  ({
+    activeTab,
+    onChangeTab,
+    isDark,
+    isAr = false,
+    isLandscape = false,
+    inlineInHeader = false,
+  }) => {
+    const { width: screenWidth } = useWindowDimensions();
+
+    // Responsive comfortable width that always fits between Back (42px) and Menu (42px) on any iPhone
+    const pillWidth = isLandscape
+      ? 236
+      : Math.min(248, Math.max(216, screenWidth - 140));
+    const pillHeight = isLandscape ? 36 : 42;
     const bubbleHeight = pillHeight - INNER_INSET * 2;
     const segmentWidth = (pillWidth - INNER_INSET * 2) / TAB_ORDER.length;
 
@@ -172,8 +208,8 @@ export const DownloadedLiquidGlassBar: React.FC<DownloadedLiquidGlassBarProps> =
         .onBegin(() => {
           'worklet';
           startDragX.value = indicatorX.value;
-          bubbleScaleX.value = withSpring(1.05, SWITCH_SPRING);
-          bubbleScaleY.value = withSpring(1 / 1.05, SWITCH_SPRING);
+          bubbleScaleX.value = withSpring(1.04, SWITCH_SPRING);
+          bubbleScaleY.value = withSpring(1 / 1.04, SWITCH_SPRING);
         })
         .onUpdate((e) => {
           'worklet';
@@ -187,7 +223,7 @@ export const DownloadedLiquidGlassBar: React.FC<DownloadedLiquidGlassBarProps> =
           indicatorX.value = clampedX;
 
           const speedRatio = Math.min(Math.abs(e.velocityX) / 1200, 1);
-          const sx = 1 + speedRatio * 0.16;
+          const sx = 1 + speedRatio * 0.12;
           bubbleScaleX.value = sx;
           bubbleScaleY.value = 1 / sx;
 
@@ -237,68 +273,66 @@ export const DownloadedLiquidGlassBar: React.FC<DownloadedLiquidGlassBarProps> =
     });
 
     return (
-      <View style={styles.centerHost}>
+      <View style={inlineInHeader ? styles.inlineHost : styles.centerHost}>
         <GestureDetector gesture={panGesture}>
-          <View style={styles.shadowOuter}>
-            <LiquidGlassSurface
-              glassStyle="clear"
-              isInteractive={true}
-              isDark={isDark}
-              tintColor={isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.05)'}
-              borderRadius={pillHeight / 2}
+          <LiquidGlassSurface
+            glassStyle="regular"
+            isInteractive={true}
+            isDark={isDark}
+            tintColor={isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.04)'}
+            borderRadius={pillHeight / 2}
+            style={[
+              styles.outerGlassPill,
+              {
+                width: pillWidth,
+                height: pillHeight,
+                borderRadius: pillHeight / 2,
+              },
+            ]}
+          >
+            <Animated.View
               style={[
-                styles.outerGlassPill,
+                styles.highlightPill,
                 {
-                  width: pillWidth,
-                  height: pillHeight,
-                  borderRadius: pillHeight / 2,
-                  borderColor: isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(15, 23, 42, 0.10)',
-                  borderTopColor: isDark ? 'rgba(255, 255, 255, 0.28)' : 'rgba(255, 255, 255, 0.88)',
+                  top: INNER_INSET,
+                  left: INNER_INSET,
+                  width: segmentWidth,
+                  height: bubbleHeight,
+                  borderRadius: bubbleHeight / 2,
+                  borderCurve: 'continuous',
+                  backgroundColor: isDark
+                    ? 'rgba(255, 255, 255, 0.22)'
+                    : 'rgba(255, 255, 255, 0.94)',
+                  borderColor: isDark
+                    ? 'rgba(255, 255, 255, 0.28)'
+                    : 'rgba(15, 23, 42, 0.08)',
+                  borderTopColor: isDark
+                    ? 'rgba(255, 255, 255, 0.42)'
+                    : 'rgba(255, 255, 255, 1)',
                 },
+                Platform.OS === 'ios' && (isDark ? styles.bubbleShadowDark : styles.bubbleShadowLight),
+                animatedHighlightPillStyle,
               ]}
-            >
-              <Animated.View
-                style={[
-                  styles.highlightPill,
-                  {
-                    top: INNER_INSET,
-                    left: INNER_INSET,
-                    width: segmentWidth,
-                    height: bubbleHeight,
-                    borderRadius: bubbleHeight / 2,
-                    borderCurve: 'continuous',
-                    backgroundColor: isDark
-                      ? 'rgba(255, 255, 255, 0.18)'
-                      : 'rgba(255, 255, 255, 0.90)',
-                    borderColor: isDark
-                      ? 'rgba(255, 255, 255, 0.24)'
-                      : 'rgba(15, 23, 42, 0.08)',
-                    borderTopColor: isDark
-                      ? 'rgba(255, 255, 255, 0.36)'
-                      : 'rgba(255, 255, 255, 0.98)',
-                  },
-                  animatedHighlightPillStyle,
-                ]}
-                pointerEvents="none"
-              />
+              pointerEvents="none"
+            />
 
-              <View style={styles.segmentsRow}>
-                {TAB_ORDER.map((tab, idx) => (
-                  <IconSegmentItem
-                    key={tab.id}
-                    index={idx}
-                    isActive={activeIndex === idx}
-                    isDark={isDark}
-                    iconName={tab.icon}
-                    indicatorX={indicatorX}
-                    segmentWidth={segmentWidth}
-                    compact={isLandscape}
-                    onPress={() => handleTapIndex(idx)}
-                  />
-                ))}
-              </View>
-            </LiquidGlassSurface>
-          </View>
+            <View style={styles.segmentsRow}>
+              {TAB_ORDER.map((tab, idx) => (
+                <IconSegmentItem
+                  key={tab.id}
+                  index={idx}
+                  isActive={activeIndex === idx}
+                  isDark={isDark}
+                  iconName={tab.icon}
+                  activeLabel={isAr ? tab.labelAr : tab.labelEn}
+                  indicatorX={indicatorX}
+                  segmentWidth={segmentWidth}
+                  compact={isLandscape}
+                  onPress={() => handleTapIndex(idx)}
+                />
+              ))}
+            </View>
+          </LiquidGlassSurface>
         </GestureDetector>
       </View>
     );
@@ -312,29 +346,30 @@ const styles = StyleSheet.create({
     marginTop: 2,
     marginBottom: 14,
   },
-  shadowOuter: {
-    ...Platform.select({
-      ios: {
-        shadowColor: '#000000',
-        shadowOffset: { width: 0, height: 3 },
-        shadowOpacity: 0.14,
-        shadowRadius: 8,
-      },
-      android: {
-        elevation: 3,
-      },
-    }),
+  inlineHost: {
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   outerGlassPill: {
     position: 'relative',
     padding: INNER_INSET,
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
   },
   highlightPill: {
     position: 'absolute',
     zIndex: 1,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: StyleSheet.hairlineWidth * 1.4,
+  },
+  bubbleShadowDark: {
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.24,
+    shadowRadius: 5,
+  },
+  bubbleShadowLight: {
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.10,
+    shadowRadius: 5,
   },
   segmentsRow: {
     flex: 1,
@@ -348,10 +383,17 @@ const styles = StyleSheet.create({
     height: '100%',
     justifyContent: 'center',
     alignItems: 'center',
+    paddingHorizontal: 3,
   },
   segmentInner: {
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 4,
+  },
+  activeLabelTxt: {
+    fontWeight: '700',
+    letterSpacing: -0.2,
   },
 });
 
