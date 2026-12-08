@@ -173,6 +173,13 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = ({
     : 'rgba(255, 255, 255, 0.45)';
 
   const innerRadius = Math.max(0, resolvedRadius - 1);
+  const isCircular =
+    shellStyle.width !== undefined &&
+    shellStyle.height !== undefined &&
+    shellStyle.width === shellStyle.height &&
+    typeof shellStyle.width === 'number' &&
+    resolvedRadius >= shellStyle.width / 2 - 1;
+  const curveMode = isCircular ? 'circular' : 'continuous';
 
   const hasExplicitHeight = shellStyle.height !== undefined || shellStyle.flex !== undefined;
   const hasExplicitWidth = shellStyle.width !== undefined || shellStyle.flex !== undefined;
@@ -185,6 +192,7 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = ({
         {
           borderWidth: 1,
           borderRadius: resolvedRadius,
+          borderCurve: curveMode,
           borderColor: defaultRimColor,
         },
         shellStyle,
@@ -200,7 +208,7 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = ({
         style={[
           StyleSheet.absoluteFill,
           styles.innerClip,
-          { borderRadius: innerRadius },
+          { borderRadius: innerRadius, borderCurve: curveMode },
         ]}
       >
         {supportsNative ? (
@@ -244,13 +252,17 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = ({
         )}
       </View>
 
-      {/* Content Layer (adapts cleanly to both fixed-height pills and intrinsic-height cards) */}
+      {/* Content Layer (clips children cleanly to the glass corner radius / circle) */}
       <View
         style={[
           styles.contentFill,
           hasExplicitHeight && { flex: 1 },
           hasExplicitWidth && { width: '100%' },
-          { borderRadius: innerRadius },
+          {
+            borderRadius: innerRadius,
+            borderCurve: curveMode,
+            overflow: 'hidden',
+          },
           contentStyle,
         ]}
       >
@@ -298,6 +310,7 @@ const styles = StyleSheet.create({
   },
   contentFill: {
     zIndex: 1,
+    overflow: 'hidden',
   },
 });
 

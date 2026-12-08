@@ -130,9 +130,9 @@ const customHighlightsRaw = process.env.OTA_HIGHLIGHTS || '';
 const highlights = customHighlightsRaw
   ? customHighlightsRaw.split('|').map((s) => s.trim()).filter(Boolean)
   : [
+      'تصميم دائري مصقول لأيقونة الحساب (Avatar) في جميع الشاشات الرئيسية',
       'خلفيات تفاعلية بأسلوب Apple Music مستخلصة من ألوان الغلاف في الوضعين النهاري والليلي',
       'تفاعل كامل لشاشة مشغّل الموسيقى مع Light Mode وDark Mode بسلاسة وتباين عالٍ',
-      'ترقية Albums For You بقائمة 20 ألبوم وتحديث Quick Picks عبر الضغط على العنوان',
       'تحسين إشعارات التحديث وشريط التنبيهات لتظهر برسائل واضحة دون تكرار عشوائي',
     ];
 

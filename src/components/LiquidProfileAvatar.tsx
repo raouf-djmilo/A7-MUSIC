@@ -73,6 +73,7 @@ export const LiquidProfileAvatar: React.FC<LiquidProfileAvatarProps> = React.mem
             width: size,
             height: size,
             borderRadius: radius,
+            borderCurve: 'circular',
             shadowOpacity: isDark ? 0.35 : 0.14,
           },
         ]}
@@ -88,6 +89,7 @@ export const LiquidProfileAvatar: React.FC<LiquidProfileAvatarProps> = React.mem
               width: size,
               height: size,
               borderRadius: radius,
+              borderCurve: 'circular',
               overflow: 'hidden',
               borderColor: isDark
                 ? 'rgba(255, 255, 255, 0.10)'
@@ -98,7 +100,7 @@ export const LiquidProfileAvatar: React.FC<LiquidProfileAvatarProps> = React.mem
           {user?.avatar_url ? (
             <Image
               source={{ uri: user.avatar_url }}
-              style={styles.avatarImage}
+              style={[styles.avatarImage, { borderRadius: radius }]}
               contentFit="cover"
               cachePolicy="memory-disk"
               transition={150}
@@ -112,7 +114,7 @@ export const LiquidProfileAvatar: React.FC<LiquidProfileAvatarProps> = React.mem
               }
               start={{ x: 0.15, y: 0 }}
               end={{ x: 0.85, y: 1 }}
-              style={styles.monogramFill}
+              style={[styles.monogramFill, { borderRadius: radius }]}
             >
               {initials ? (
                 <Text
@@ -138,7 +140,7 @@ export const LiquidProfileAvatar: React.FC<LiquidProfileAvatarProps> = React.mem
           <LinearGradient
             colors={[isDark ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.35)', 'transparent']}
             locations={[0, 0.5]}
-            style={StyleSheet.absoluteFill}
+            style={[StyleSheet.absoluteFill, { borderRadius: radius }]}
             pointerEvents="none"
           />
 
@@ -148,6 +150,7 @@ export const LiquidProfileAvatar: React.FC<LiquidProfileAvatarProps> = React.mem
               styles.innerRim,
               {
                 borderRadius: radius,
+                borderCurve: 'circular',
                 borderColor: isDark
                   ? 'rgba(255, 255, 255, 0.10)'
                   : 'rgba(0, 0, 0, 0.08)',
