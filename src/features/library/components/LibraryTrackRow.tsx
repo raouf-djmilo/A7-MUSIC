@@ -57,7 +57,7 @@ export const LibraryTrackRow: React.FC<LibraryTrackRowProps> = React.memo(
     const writingDirection = isAr ? 'rtl' : 'ltr';
 
     const artSource = showArtwork
-      ? getUniversalStudioArtworkSource(artworkUri, title, subtitle || '', videoId)
+      ? getUniversalStudioArtworkSource(artworkUri, title, subtitle || '', videoId, { targetSize: 200 })
       : null;
 
     const dividerIndent =
@@ -122,6 +122,7 @@ export const LibraryTrackRow: React.FC<LibraryTrackRowProps> = React.memo(
                 style={styles.thumb}
                 borderRadius={6}
                 isDark={isDark}
+                allowDownscaling={true}
                 fallbackIcon="musical-note"
                 fallbackIconSize={18}
               />

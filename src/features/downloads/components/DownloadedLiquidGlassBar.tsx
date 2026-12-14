@@ -11,6 +11,7 @@ import Animated, {
   SharedValue,
   runOnJS,
   useAnimatedStyle,
+  useDerivedValue,
   useSharedValue,
   withSpring,
 } from 'react-native-reanimated';
@@ -28,6 +29,8 @@ const SWITCH_SPRING = {
 };
 
 const INNER_INSET = 3;
+
+export const DOWNLOAD_TAB_ORDER: DownloadSegmentTab[] = ['app_music', 'imported', 'videos'];
 
 const TAB_ORDER: Array<{
   id: DownloadSegmentTab;
@@ -69,18 +72,18 @@ const IconSegmentItem: React.FC<IconSegmentProps> = React.memo(
       const dist = Math.abs(indicatorX.value - targetX);
       const focus = Math.max(0, 1 - dist / Math.max(1, segmentWidth * 0.85));
       return {
-        transform: [{ scale: 1 + focus * 0.04 }],
-        opacity: 0.56 + focus * 0.44,
+        transform: [{ scale: 1 + focus * 0.035 }],
+        opacity: 0.68 + focus * 0.32,
       };
     });
 
     const iconColor = isDark
       ? isActive
         ? '#FFFFFF'
-        : 'rgba(255, 255, 255, 0.62)'
+        : 'rgba(255, 255, 255, 0.72)'
       : isActive
         ? '#0F172A'
-        : 'rgba(15, 23, 42, 0.50)';
+        : 'rgba(15, 23, 42, 0.62)';
 
     return (
       <Pressable
@@ -92,23 +95,24 @@ const IconSegmentItem: React.FC<IconSegmentProps> = React.memo(
         <Animated.View style={[styles.segmentInner, lensStyle]}>
           <Ionicons
             name={iconName}
-            size={compact ? 17 : 20}
+            size={compact ? 14 : 15}
             color={iconColor}
           />
-          {isActive && (
-            <Text
-              style={[
-                styles.activeLabelTxt,
-                {
-                  color: iconColor,
-                  fontSize: compact ? 10.5 : 11.5,
-                },
-              ]}
-              numberOfLines={1}
-            >
-              {activeLabel}
-            </Text>
-          )}
+          <Text
+            style={[
+              styles.activeLabelTxt,
+              {
+                color: iconColor,
+                fontSize: compact ? 10.5 : 11.5,
+                fontWeight: isActive ? '700' : '600',
+              },
+            ]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.82}
+          >
+            {activeLabel}
+          </Text>
         </Animated.View>
       </Pressable>
     );
@@ -123,13 +127,14 @@ export interface DownloadedLiquidGlassBarProps {
   isLandscape?: boolean;
   /** When true, sits inline inside LibrarySubHeader between Back and Menu buttons */
   inlineInHeader?: boolean;
+  /** Optional continuous 0..2 scroll progress shared value from the 3-page horizontal pager */
+  scrollProgressSV?: SharedValue<number>;
 }
 
 /**
- * Enlarged Apple Liquid Glass 3-Segment Switch (42px height, 20px icons + active short label):
+ * Enlarged Apple Liquid Glass 3-Segment Switch (42px height, crisp icon + label on all 3 tabs):
  * - Mounted directly inside the single top header row between Back (<) and Menu (...)
- * - Uses resilient LiquidGlassSurface so specular rim & depth never flatten after navigation
- * - Supports draggable soft-body bubble physics with spring detents and Light/Dark calibration
+ * - Tracks continuous horizontal pager swipes on UI thread at 120fps AND supports direct tap/drag
  */
 export const DownloadedLiquidGlassBar: React.FC<DownloadedLiquidGlassBarProps> = React.memo(
   ({
@@ -139,13 +144,14 @@ export const DownloadedLiquidGlassBar: React.FC<DownloadedLiquidGlassBarProps> =
     isAr = false,
     isLandscape = false,
     inlineInHeader = false,
+    scrollProgressSV,
   }) => {
     const { width: screenWidth } = useWindowDimensions();
 
-    // Responsive comfortable width that always fits between Back (42px) and Menu (42px) on any iPhone
+    // Responsive comfortable width that fits cleanly between Back (42px) and Menu (42px) on any iPhone
     const pillWidth = isLandscape
-      ? 236
-      : Math.min(248, Math.max(216, screenWidth - 140));
+      ? 262
+      : Math.min(264, Math.max(228, screenWidth - 132));
     const pillHeight = isLandscape ? 36 : 42;
     const bubbleHeight = pillHeight - INNER_INSET * 2;
     const segmentWidth = (pillWidth - INNER_INSET * 2) / TAB_ORDER.length;
@@ -156,10 +162,18 @@ export const DownloadedLiquidGlassBar: React.FC<DownloadedLiquidGlassBarProps> =
     );
 
     const indicatorX = useSharedValue(activeIndex * segmentWidth);
+    const isDraggingPillSV = useSharedValue(0);
     const bubbleScaleX = useSharedValue(1);
     const bubbleScaleY = useSharedValue(1);
     const startDragX = useSharedValue(0);
     const lastSnappedIdx = useSharedValue(activeIndex);
+
+    const effectiveIndicatorX = useDerivedValue(() => {
+      if (scrollProgressSV && isDraggingPillSV.value === 0) {
+        return Math.max(0, Math.min(TAB_ORDER.length - 1, scrollProgressSV.value)) * segmentWidth;
+      }
+      return indicatorX.value;
+    });
 
     const settleTo = useCallback(
       (idx: number) => {
@@ -203,11 +217,13 @@ export const DownloadedLiquidGlassBar: React.FC<DownloadedLiquidGlassBarProps> =
       const maxIndex = TAB_ORDER.length - 1;
       const maxTravel = segmentWidth * maxIndex;
       return Gesture.Pan()
-        .activeOffsetX([-8, 8])
+        .activeOffsetX([-10, 10])
         .failOffsetY([-10, 10])
         .onBegin(() => {
           'worklet';
-          startDragX.value = indicatorX.value;
+          isDraggingPillSV.value = 1;
+          startDragX.value = effectiveIndicatorX.value;
+          indicatorX.value = effectiveIndicatorX.value;
           bubbleScaleX.value = withSpring(1.04, SWITCH_SPRING);
           bubbleScaleY.value = withSpring(1 / 1.04, SWITCH_SPRING);
         })
@@ -242,10 +258,12 @@ export const DownloadedLiquidGlassBar: React.FC<DownloadedLiquidGlassBarProps> =
           indicatorX.value = withSpring(target * segmentWidth, SWITCH_SPRING);
           bubbleScaleX.value = withSpring(1, SWITCH_SPRING);
           bubbleScaleY.value = withSpring(1, SWITCH_SPRING);
+          isDraggingPillSV.value = 0;
           runOnJS(commitIndex)(target);
         })
         .onFinalize(() => {
           'worklet';
+          isDraggingPillSV.value = 0;
           bubbleScaleX.value = withSpring(1, SWITCH_SPRING);
           bubbleScaleY.value = withSpring(1, SWITCH_SPRING);
         });
@@ -253,6 +271,8 @@ export const DownloadedLiquidGlassBar: React.FC<DownloadedLiquidGlassBarProps> =
       segmentWidth,
       startDragX,
       indicatorX,
+      effectiveIndicatorX,
+      isDraggingPillSV,
       bubbleScaleX,
       bubbleScaleY,
       lastSnappedIdx,
@@ -264,7 +284,7 @@ export const DownloadedLiquidGlassBar: React.FC<DownloadedLiquidGlassBarProps> =
       const isInteracting = Math.abs(bubbleScaleX.value - 1) > 0.015;
       return {
         transform: [
-          { translateX: indicatorX.value },
+          { translateX: effectiveIndicatorX.value },
           { translateY: isInteracting ? -1 : 0 },
           { scaleX: bubbleScaleX.value },
           { scaleY: bubbleScaleY.value },
@@ -325,7 +345,7 @@ export const DownloadedLiquidGlassBar: React.FC<DownloadedLiquidGlassBarProps> =
                   isDark={isDark}
                   iconName={tab.icon}
                   activeLabel={isAr ? tab.labelAr : tab.labelEn}
-                  indicatorX={indicatorX}
+                  indicatorX={effectiveIndicatorX}
                   segmentWidth={segmentWidth}
                   compact={isLandscape}
                   onPress={() => handleTapIndex(idx)}

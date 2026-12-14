@@ -70,6 +70,7 @@ import {
 } from '../services/systemAudioService';
 import { useNetworkStore } from '../services/networkService';
 import { fetchContextAwareNextBatch } from '../services/infiniteRecommendationEngine';
+import { usePlaybackProgressStore } from './usePlaybackProgressStore';
 
 
 export interface Track {
@@ -429,7 +430,7 @@ function scheduleRustProxyNativeUpgrade(
       const posSec =
         snap && typeof snap.currentTime === 'number' && snap.currentTime > 0
           ? snap.currentTime
-          : Math.max(0, latest.positionMillis / 1000);
+          : Math.max(0, usePlaybackProgressStore.getState().positionMillis / 1000);
 
       await latest.upgradeTrackToNativeStream(proxyUrl, posSec, track.videoId);
     } catch {
@@ -440,46 +441,77 @@ function scheduleRustProxyNativeUpgrade(
   }, delayMs);
 }
 
+let prefetchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let activeTrackRequestId = 0;
+
 /**
- * Pre-warms cover art palette, Rust smart artwork verification, and next-track native audio proxy
- * so track transitions & app exits stay instant with zero cut or blank squares.
+ * Debounced (220ms) pre-warming for immediate adjacent queue tracks (+1 / -1) with sequence guard.
+ * Rapid Next-Next-Next or Back-Back-Back skips cancel intermediate Rust resolveSmartCover & palette jobs cleanly.
  */
-function prefetchUpcomingQueueTrack(queue: Track[], currentIndex: number, _quality: string) {
-  if (!Array.isArray(queue) || currentIndex < 0 || currentIndex + 1 >= queue.length) return;
-  const nextTrack = queue[currentIndex + 1];
-  if (!nextTrack) return;
-  const art =
-    getUniversalStudioArtwork(nextTrack.thumbnail, nextTrack.title, nextTrack.artist, nextTrack.videoId) ||
-    nextTrack.thumbnail;
-  if (art) {
-    prewarmCoverPalette(art, {
+function prefetchUpcomingQueueTrack(queue: Track[], currentIndex: number, _quality: string, requestId?: number) {
+  if (prefetchDebounceTimer) {
+    clearTimeout(prefetchDebounceTimer);
+    prefetchDebounceTimer = null;
+  }
+  if (!Array.isArray(queue) || currentIndex < 0) return;
+
+  const seq = requestId ?? ++activeTrackRequestId;
+  activeTrackRequestId = seq;
+
+  prefetchDebounceTimer = setTimeout(() => {
+    prefetchDebounceTimer = null;
+    if (seq !== activeTrackRequestId) return;
+    if (requestId !== undefined && useAudioStore.getState().playRequestId !== requestId) return;
+
+    const candidates: Track[] = [];
+    if (currentIndex + 1 < queue.length && queue[currentIndex + 1]) {
+      candidates.push(queue[currentIndex + 1]);
+    }
+    if (currentIndex - 1 >= 0 && queue[currentIndex - 1]) {
+      candidates.push(queue[currentIndex - 1]);
+    }
+
+    for (const neighbor of candidates) {
+      const art =
+        getUniversalStudioArtwork(neighbor.thumbnail, neighbor.title, neighbor.artist, neighbor.videoId, 512) ||
+        neighbor.thumbnail;
+      if (art) {
+        prewarmCoverPalette(art, {
+          videoId: neighbor.videoId,
+          title: neighbor.title,
+          artist: neighbor.artist,
+        });
+      }
+    }
+
+    const nextTrack = candidates[0];
+    if (!nextTrack) return;
+
+    prewarmSmartCoverNativeAsync({
       videoId: nextTrack.videoId,
+      thumbnail: nextTrack.thumbnail,
       title: nextTrack.title,
       artist: nextTrack.artist,
-    });
-  }
-  prewarmSmartCoverNativeAsync({
-    videoId: nextTrack.videoId,
-    thumbnail: nextTrack.thumbnail,
-    title: nextTrack.title,
-    artist: nextTrack.artist,
-  }).catch(() => {});
+    }).catch(() => {});
 
-  if (
-    Platform.OS === 'ios' &&
-    NativeModules.TrackPlayerModule &&
-    isNativeMediaEngineAvailable() &&
-    nextTrack.videoId &&
-    !nextTrack.videoId.startsWith('http')
-  ) {
-    downloadService
-      .getLocalTrack(nextTrack.videoId)
-      .then((local) => {
-        if (local?.audioLocalUri || local?.videoLocalUri) return;
-        return downloadService.prewarmOnlineTrackForNativeProxy(nextTrack);
-      })
-      .catch(() => {});
-  }
+    if (
+      Platform.OS === 'ios' &&
+      NativeModules.TrackPlayerModule &&
+      isNativeMediaEngineAvailable() &&
+      nextTrack.videoId &&
+      !nextTrack.videoId.startsWith('http') &&
+      useNetworkStore.getState().isOnline
+    ) {
+      downloadService
+        .getLocalTrack(nextTrack.videoId)
+        .then((local) => {
+          if (seq !== activeTrackRequestId) return;
+          if (local?.audioLocalUri || local?.videoLocalUri) return;
+          return downloadService.prewarmOnlineTrackForNativeProxy(nextTrack);
+        })
+        .catch(() => {});
+    }
+  }, 220);
 }
 
 export const getLastUserToggleTimestamp = () => lastUserToggleTimestamp;
@@ -1238,7 +1270,7 @@ export const useAudioStore = create<AudioState>((set, get) => ({
     );
 
     const canReuseSameTrack = useNetworkStore.getState().isOnline || state.isOfflinePlayback;
-    const isEffectivelyStarted = state.positionMillis > 1200 || state.activeEngine === 'native';
+    const isEffectivelyStarted = usePlaybackProgressStore.getState().positionMillis > 1200 || state.activeEngine === 'native';
     if (isSameTrack && canReuseSameTrack) {
       if (!state.isPlaying && isEffectivelyStarted) {
         if (targetQueue.length > 0 && targetQueue !== state.queue) {
@@ -1406,7 +1438,18 @@ export const useAudioStore = create<AudioState>((set, get) => ({
         duration: totalDurationSec * 1000,
       };
 
+      // Pre-warm the active track's vivid cover palette on frame 0 so opening Full Player
+      // or skipping tracks hits the O(1) memory cache instantaneously with zero visual delay.
+      if (finalArtwork) {
+        prewarmCoverPalette(finalArtwork, {
+          videoId: track.videoId,
+          title: finalTitle,
+          artist: finalArtist,
+        });
+      }
+
       if (canUseDirectRustProxy && !streamUrl) {
+        usePlaybackProgressStore.getState().setProgress(initialPosition * 1000, totalDurationSec * 1000);
         set({
           playRequestId: newRequestId,
           currentTrack: optimisticTrack,
@@ -1416,8 +1459,6 @@ export const useAudioStore = create<AudioState>((set, get) => ({
           loadingTrackId: track.videoId,
           isOfflinePlayback: false,
           isSwitchingToFallback: false,
-          durationMillis: totalDurationSec * 1000,
-          positionMillis: initialPosition * 1000,
         });
 
         const proxyUrl = await Promise.race<string | null>([
@@ -1453,6 +1494,7 @@ export const useAudioStore = create<AudioState>((set, get) => ({
             durationSec: totalDurationSec,
           });
         }
+        usePlaybackProgressStore.getState().setProgress(initialPosition * 1000, totalDurationSec * 1000);
         set({
           playRequestId: newRequestId,
           currentTrack: optimisticTrack,
@@ -1463,8 +1505,6 @@ export const useAudioStore = create<AudioState>((set, get) => ({
           isOfflinePlayback: false,
           activeEngine: 'youtube',
           isSwitchingToFallback: false,
-          durationMillis: totalDurationSec * 1000,
-          positionMillis: initialPosition * 1000,
           audioEngineAction: bridge?.loadVideo
             ? null
             : {
@@ -1479,6 +1519,7 @@ export const useAudioStore = create<AudioState>((set, get) => ({
       } else {
         // Offline / Direct Native / Rust Localhost Proxy dispatch
         pauseSilentBackgroundKeepAlive();
+        usePlaybackProgressStore.getState().setProgress(initialPosition * 1000, totalDurationSec * 1000);
         set({
           playRequestId: newRequestId,
           currentTrack: optimisticTrack,
@@ -1489,8 +1530,6 @@ export const useAudioStore = create<AudioState>((set, get) => ({
           isOfflinePlayback: isOffline || hasOfflineCandidate,
           activeEngine: 'native',
           isSwitchingToFallback: false,
-          durationMillis: totalDurationSec * 1000,
-          positionMillis: initialPosition * 1000,
         });
       }
 
@@ -1525,6 +1564,7 @@ export const useAudioStore = create<AudioState>((set, get) => ({
       const hasLocalMediaUri = Boolean(streamUrl?.startsWith('file://') || finalTrack.videoUrl?.startsWith('file://'));
       if ((isOffline && streamUrl) || (!hasValidYtId && streamUrl) || hasLocalMediaUri) {
         pauseSilentBackgroundKeepAlive();
+        usePlaybackProgressStore.getState().setProgress(initialPosition * 1000, totalDurationSec * 1000);
         set({
           playRequestId: newRequestId,
           currentTrack: finalTrack,
@@ -1535,8 +1575,6 @@ export const useAudioStore = create<AudioState>((set, get) => ({
           isOfflinePlayback: isOffline || hasLocalMediaUri,
           activeEngine: 'native',
           isSwitchingToFallback: false,
-          durationMillis: totalDurationSec * 1000,
-          positionMillis: initialPosition * 1000,
           audioEngineAction: { type: 'stop', id: Date.now() },
         });
 
@@ -1568,6 +1606,7 @@ export const useAudioStore = create<AudioState>((set, get) => ({
               durationSec: totalDurationSec,
             });
           }
+          usePlaybackProgressStore.getState().setProgress(initialPosition * 1000, totalDurationSec * 1000);
           set({
             playRequestId: newRequestId,
             currentTrack: finalTrack,
@@ -1578,8 +1617,6 @@ export const useAudioStore = create<AudioState>((set, get) => ({
             isOfflinePlayback: false,
             activeEngine: 'youtube',
             isSwitchingToFallback: false,
-            durationMillis: totalDurationSec * 1000,
-            positionMillis: initialPosition * 1000,
             audioEngineAction: bridge?.loadVideo
               ? null
               : {
@@ -1615,40 +1652,43 @@ export const useAudioStore = create<AudioState>((set, get) => ({
           resolvedContextName
         );
         musicDnaService.recordListeningSignal(finalTrack, 'play').catch(() => { });
-        prefetchUpcomingQueueTrack(calibratedQueue, calibratedIndex, get().preferredQuality);
+        prefetchUpcomingQueueTrack(calibratedQueue, calibratedIndex, get().preferredQuality, newRequestId);
 
         configureAudioSession(get().backgroundAudioEnabled, true, get().activeEngine);
         updateNowPlayingLockScreen(finalTrack, initialPosition * 1000, totalDurationSec * 1000, true);
 
         // Preserve the exact cover shown in lists/search so list cover === MiniPlayer === FullPlayer.
-        // Only look up missing cover art if track has no thumbnail at all.
+        // Only look up missing cover art if track has no thumbnail at all (guarded by playRequestId).
         if (!finalTrack.thumbnail) {
           fetchStudioAlbumArtAsync(finalTrack.artist, finalTrack.title, finalTrack.videoId)
             .then((studioArt) => {
-              if (!studioArt) return;
+              if (!studioArt || get().playRequestId !== newRequestId) return;
               const current = get().currentTrack;
               if (current && current.videoId === finalTrack.videoId && !current.thumbnail) {
                 const upgradedTrack: Track = { ...current, thumbnail: studioArt };
                 set({ currentTrack: upgradedTrack });
-                updateNowPlayingLockScreen(upgradedTrack, get().positionMillis, get().durationMillis, true);
+                const { positionMillis: curPos, durationMillis: curDur } = usePlaybackProgressStore.getState();
+                updateNowPlayingLockScreen(upgradedTrack, curPos, curDur, true);
               }
             })
             .catch(() => { });
         } else {
           resolveLockScreenSquareArtworkAsync(finalTrack.thumbnail, finalTrack.title, finalTrack.artist, finalTrack.videoId)
             .then((sqArt) => {
+              if (get().playRequestId !== newRequestId) return;
               if (sqArt && NativeModules.TrackPlayerModule && get().activeEngine === 'native') {
+                const durSecMeta = Math.floor(usePlaybackProgressStore.getState().durationMillis / 1000);
                 TrackPlayer.updateMetadataForTrack(0, {
                   title: finalTrack.title,
                   artist: finalTrack.artist,
                   artwork: sqArt,
-                  duration: Math.floor(get().durationMillis / 1000),
+                  duration: durSecMeta,
                 }).catch(() => { });
                 TrackPlayer.updateNowPlayingMetadata({
                   title: finalTrack.title,
                   artist: finalTrack.artist,
                   artwork: sqArt,
-                  duration: Math.floor(get().durationMillis / 1000),
+                  duration: durSecMeta,
                 }).catch(() => { });
               }
             })
@@ -1704,7 +1744,8 @@ export const useAudioStore = create<AudioState>((set, get) => ({
     lastNavTimestamp = now;
     lastUserToggleTimestamp = now;
 
-    const { queue, currentIndex, isShuffle, shuffledIndices, repeatMode, currentTrack, positionMillis, durationMillis, currentContextName } = get();
+    const { queue, currentIndex, isShuffle, shuffledIndices, repeatMode, currentTrack, currentContextName } = get();
+    const { positionMillis, durationMillis } = usePlaybackProgressStore.getState();
     if (queue.length === 0) return;
 
     // Record skip signal for Music DNA if skipped early (< 25s)
@@ -1789,7 +1830,8 @@ export const useAudioStore = create<AudioState>((set, get) => ({
     lastNavTimestamp = now;
     lastUserToggleTimestamp = now;
 
-    const { queue, currentIndex, positionMillis, isShuffle, shuffledIndices, repeatMode, currentContextName } = get();
+    const { queue, currentIndex, isShuffle, shuffledIndices, repeatMode, currentContextName } = get();
+    const { positionMillis } = usePlaybackProgressStore.getState();
     if (queue.length === 0) return;
 
     // Spotify Standard: If played >3 seconds, restart current track from 0
@@ -1949,12 +1991,14 @@ export const useAudioStore = create<AudioState>((set, get) => ({
     });
     flushListeningSecondsToFirebase();
     const state = get();
-    updateNowPlayingLockScreen(state.currentTrack, state.positionMillis, state.durationMillis, true);
+    const { positionMillis: pMs, durationMillis: dMs } = usePlaybackProgressStore.getState();
+    updateNowPlayingLockScreen(state.currentTrack, pMs, dMs, true);
   },
 
   resumeTrack: async () => {
     lastUserToggleTimestamp = Date.now();
-    const { activeEngine, currentTrack, positionMillis, backgroundAudioEnabled } = get();
+    const { activeEngine, currentTrack, backgroundAudioEnabled } = get();
+    const { positionMillis } = usePlaybackProgressStore.getState();
     if (!currentTrack) return;
 
     const hasValidYtId = Boolean(currentTrack.videoId && !currentTrack.videoId.startsWith('http') && currentTrack.videoId.length >= 5);
@@ -2035,7 +2079,7 @@ export const useAudioStore = create<AudioState>((set, get) => ({
             return;
           }
           if (!snap.isReady || snap.ytState === -1 || snap.ytState === -99 || (snap.videoId && snap.videoId !== currentTrack.videoId)) {
-            const posSec = Math.max(0, Math.floor(latest.positionMillis / 1000));
+            const posSec = Math.max(0, Math.floor(usePlaybackProgressStore.getState().positionMillis / 1000));
             bridge.loadVideo?.(currentTrack.videoId, posSec, true, {
               videoId: currentTrack.videoId,
               title: currentTrack.title || 'A7 MUSIC',
@@ -2054,7 +2098,8 @@ export const useAudioStore = create<AudioState>((set, get) => ({
       audioEngineAction: activeEngine === 'youtube' && !bridge ? { type: 'resume', id: Date.now() } : null,
     });
     const state = get();
-    updateNowPlayingLockScreen(state.currentTrack, state.positionMillis, state.durationMillis, true);
+    const { positionMillis: pMs, durationMillis: dMs } = usePlaybackProgressStore.getState();
+    updateNowPlayingLockScreen(state.currentTrack, pMs, dMs, true);
   },
 
   seekTo: async (position) => {
@@ -2063,11 +2108,13 @@ export const useAudioStore = create<AudioState>((set, get) => ({
     const { activeEngine } = get();
     const bridge = getActivePlayerBridge();
 
-    // Update positionMillis immediately so UI timeline & AppleTimelineScrubber never snap backward
-    set({
-      positionMillis: validPos,
-      audioEngineAction: activeEngine === 'youtube' && !bridge?.seekTo ? { type: 'seek', position: validPos / 1000, id: Date.now() } : null,
-    });
+    // Update positionMillis & bump seekVersion so OfflineVideoStage snaps immediately without polling
+    usePlaybackProgressStore.getState().notifySeek(validPos);
+    if (activeEngine === 'youtube' && !bridge?.seekTo) {
+      set({
+        audioEngineAction: { type: 'seek', position: validPos / 1000, id: Date.now() },
+      });
+    }
 
     if (activeEngine === 'native') {
       if (NativeModules.TrackPlayerModule) {
@@ -2082,7 +2129,7 @@ export const useAudioStore = create<AudioState>((set, get) => ({
     }
 
     const state = get();
-    updateNowPlayingLockScreen(state.currentTrack, validPos, state.durationMillis, true);
+    updateNowPlayingLockScreen(state.currentTrack, validPos, usePlaybackProgressStore.getState().durationMillis, true);
   },
 
   updateProgress: (pos, dur) => {
@@ -2103,15 +2150,11 @@ export const useAudioStore = create<AudioState>((set, get) => ({
       updateNowPlayingLockScreen(state.currentTrack, pos, dur);
     }
 
-    set((s) => ({
-      positionMillis: pos,
-      durationMillis: dur > 0 ? dur : s.durationMillis,
-    }));
+    usePlaybackProgressStore.getState().setProgress(pos, dur);
   },
 
   handleTrackEnded: async () => {
-    const currentPos = get().positionMillis;
-    const totalDuration = get().durationMillis;
+    const { positionMillis: currentPos, durationMillis: totalDuration } = usePlaybackProgressStore.getState();
 
     // Ignore ultra-early ad-end false positives (< 5s on tracks > 30s), but allow genuine track endings
     if (currentPos < 5000 && totalDuration > 30000) {
@@ -2156,7 +2199,8 @@ export const useAudioStore = create<AudioState>((set, get) => ({
 
     const reqId = s.playRequestId;
     const lockArtwork = getUniversalStudioArtwork(targetTrack.thumbnail, targetTrack.title, targetTrack.artist, targetTrack.videoId) || undefined;
-    const durationSec = s.durationMillis > 1000 ? Math.floor(s.durationMillis / 1000) : Math.floor((targetTrack.duration || 180000) / 1000);
+    const storeDur = usePlaybackProgressStore.getState().durationMillis;
+    const durationSec = storeDur > 1000 ? Math.floor(storeDur / 1000) : Math.floor((targetTrack.duration || 180000) / 1000);
 
     try {
       await startNativeEnginePlayback(targetTrack, streamUrl, startPositionSec, lockArtwork, durationSec);
@@ -2226,7 +2270,8 @@ export const useAudioStore = create<AudioState>((set, get) => ({
         getActivePlayerBridge()?.pause?.();
         pauseSilentBackgroundKeepAlive();
         const lockArtwork = getUniversalStudioArtwork(targetTrack.thumbnail, targetTrack.title, targetTrack.artist, currentVid) || undefined;
-        const durSec = get().durationMillis > 1000 ? Math.floor(get().durationMillis / 1000) : Math.floor((targetTrack.duration || 180000) / 1000);
+        const storeDur = usePlaybackProgressStore.getState().durationMillis;
+        const durSec = storeDur > 1000 ? Math.floor(storeDur / 1000) : Math.floor((targetTrack.duration || 180000) / 1000);
         await startNativeEnginePlayback(targetTrack, resolvedUrl, startPositionSec, lockArtwork, durSec);
 
         if (get().playRequestId !== playRequestId) return;
@@ -2274,8 +2319,9 @@ export const useAudioStore = create<AudioState>((set, get) => ({
     lastNativeErrorRecoveryKey = recoveryKey;
 
     const hasValidYtId = Boolean(track.videoId && !track.videoId.startsWith('http') && track.videoId.length >= 5);
-    if (hasValidYtId) {
-      const posSec = Math.max(0, Math.floor(state.positionMillis / 1000));
+    const isOnlineNow = useNetworkStore.getState().isOnline;
+    if (hasValidYtId && isOnlineNow) {
+      const posSec = Math.max(0, Math.floor(usePlaybackProgressStore.getState().positionMillis / 1000));
       if (state.backgroundAudioEnabled) {
         startSilentBackgroundKeepAlive().catch(() => { });
       }
@@ -2312,11 +2358,10 @@ export const useAudioStore = create<AudioState>((set, get) => ({
     try {
       nativeAudioService.stop().catch(() => { });
     } catch (e) { }
+    usePlaybackProgressStore.getState().resetProgress(180000);
     set({
       currentTrack: null,
       isPlaying: false,
-      positionMillis: 0,
-      durationMillis: 180000,
       activeEngine: 'youtube',
       isSwitchingToFallback: false,
       audioEngineAction: { type: 'stop', id: Date.now() },

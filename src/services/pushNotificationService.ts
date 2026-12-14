@@ -3,6 +3,7 @@ import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
+import { useNetworkStore } from './networkService';
 import {
   getNotifications,
   isPushSupported,
@@ -27,6 +28,7 @@ function getRuntimeVersion(): string {
  */
 export async function registerDevicePushToken(): Promise<string | null> {
   if (!isPushSupported) return null;
+  if (!useNetworkStore.getState().isOnline) return null;
 
   const notif = getNotifications();
   if (!notif?.getExpoPushTokenAsync) return null;

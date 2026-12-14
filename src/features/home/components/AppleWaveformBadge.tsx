@@ -1,6 +1,7 @@
-import React, { memo, useEffect } from 'react';
-import { View, StyleSheet } from 'react-native';
+import React, { memo, useEffect, useState } from 'react';
+import { AppState, View, StyleSheet } from 'react-native';
 import Animated, {
+  cancelAnimation,
   useSharedValue,
   useAnimatedStyle,
   withRepeat,
@@ -13,18 +14,38 @@ import Animated, {
 interface AppleWaveformBadgeProps {
   color?: string;
   size?: number;
+  isVisible?: boolean;
+  isPlaying?: boolean;
 }
 
 /**
  * Subtle 3-bar Apple Music active-playback equalizer indicator.
  */
 export const AppleWaveformBadge: React.FC<AppleWaveformBadgeProps> = memo(
-  ({ color = '#FFFFFF', size = 12 }) => {
+  ({ color = '#FFFFFF', size = 12, isVisible = true, isPlaying = true }) => {
+    const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
     const b1 = useSharedValue(0.35);
     const b2 = useSharedValue(0.9);
     const b3 = useSharedValue(0.5);
 
     useEffect(() => {
+      const sub = AppState.addEventListener('change', (nextState) => {
+        setIsAppActive(nextState === 'active');
+      });
+      return () => sub.remove();
+    }, []);
+
+    useEffect(() => {
+      if (!isVisible || !isPlaying || !isAppActive) {
+        cancelAnimation(b1);
+        cancelAnimation(b2);
+        cancelAnimation(b3);
+        b1.value = 0.35;
+        b2.value = 0.7;
+        b3.value = 0.45;
+        return;
+      }
+
       const ease = Easing.inOut(Easing.ease);
       b1.value = withRepeat(
         withSequence(
@@ -56,7 +77,13 @@ export const AppleWaveformBadge: React.FC<AppleWaveformBadgeProps> = memo(
           true
         )
       );
-    }, [b1, b2, b3]);
+
+      return () => {
+        cancelAnimation(b1);
+        cancelAnimation(b2);
+        cancelAnimation(b3);
+      };
+    }, [b1, b2, b3, isVisible, isPlaying, isAppActive]);
 
     const s1 = useAnimatedStyle(() => ({
       transform: [{ scaleY: b1.value }],

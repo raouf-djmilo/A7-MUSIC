@@ -1,3 +1,4 @@
+import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system/legacy';
 import { create } from 'zustand';
@@ -297,6 +298,7 @@ class RustAudioDownloadService {
   private migrationPromise: Promise<void> | null = null;
   private progressUnsub: (() => void) | null = null;
   private hasLoadedOnce = false;
+  private hasPrunedMissingThisSession = false;
   private lastGlobalProgressEmitMs = new Map<string, number>();
 
   constructor() {
@@ -521,26 +523,22 @@ class RustAudioDownloadService {
       merged.push(plat ? { ...jt, sourcePlatform: plat } : jt);
     }
   }
-    this.syncMemoryCache(merged);
+  this.syncMemoryCache(merged);
 
-  // Trigger quiet background backfill for any legacy-migrated tracks lacking waveform/LUFS
-  const missingAnalysis = rustMapped.filter(
-    (t) => !t.waveformPeaks || t.waveformPeaks.length === 0
-  );
-  if(missingAnalysis.length > 0) {
-  setTimeout(() => {
-    for (const item of missingAnalysis.slice(0, 5)) {
-      rust.backfillTrackAnalysis(item.videoId).catch(() => { });
-    }
-  }, 1500);
-}
+  // NOTE: Intentionally DO NOT fire background Symphonia full-file audio decodes
+  // (`backfillTrackAnalysis`) on library loads/offline boot — decoding multiple files
+  // concurrently spikes CPU & overheats iPhones during offline listening.
+  // Self-heal missing physical files at most ONCE per active foreground session.
+  if (!this.hasPrunedMissingThisSession && AppState.currentState === 'active') {
+    this.hasPrunedMissingThisSession = true;
+    setTimeout(() => {
+      if (AppState.currentState === 'active') {
+        rust.pruneMissingFiles().catch(() => { });
+      }
+    }, 3000);
+  }
 
-// Self-heal missing physical files silently in background after initial boot
-setTimeout(() => {
-  rust.pruneMissingFiles().catch(() => { });
-}, 2500);
-
-return merged;
+  return merged;
   }
 
   async searchDownloadedTracks(query: string, limit: number = 100): Promise < DownloadedTrack[] > {

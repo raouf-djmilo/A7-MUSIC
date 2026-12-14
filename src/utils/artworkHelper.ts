@@ -321,8 +321,10 @@ export const getUniversalStudioArtwork = (
   url?: string | null,
   title?: string,
   artist?: string,
-  videoId?: string
+  videoId?: string,
+  targetSize?: number
 ): string => {
+  const dim = targetSize && targetSize > 0 ? Math.min(1200, Math.max(120, Math.round(targetSize))) : 1200;
   const cleanTitle = (title || '').toLowerCase().trim();
   const cleanArtist = (artist || '').toLowerCase().trim();
   const resolvedVid = videoId || (url && url.includes('/vi/') ? url.split('/vi/')[1]?.split('/')[0] : null);
@@ -357,38 +359,46 @@ export const getUniversalStudioArtwork = (
     return clean;
   }
 
-  // 2. YouTube Channel Avatars: upgrade cleanly to strict 1:1 1000x1000 (preserving -p face-crop when present, else -c)
+  // 2. YouTube Channel Avatars: size cleanly to requested dim (preserving -p face-crop when present, else -c)
   if (clean.includes('yt3.googleusercontent.com') || clean.includes('yt3.ggpht.com')) {
+    const avatarDim = Math.min(1000, dim);
     const hasPortrait = /=w\d+-h\d+[^?&]*-p\b/.test(clean);
     return clean
-      .replace(/=s\d+(-c-k-c0x[0-9a-fA-F]+-no-rj)?[^?&]*/g, '=s1000-c-k-c0x00ffffff-no-rj')
-      .replace(/=w\d+-h\d+[^?&]*/g, hasPortrait ? '=w1000-h1000-p-l95-rj' : '=w1000-h1000-c-k-c0x00ffffff-no-rj');
+      .replace(/=s\d+(-c-k-c0x[0-9a-fA-F]+-no-rj)?[^?&]*/g, `=s${avatarDim}-c-k-c0x00ffffff-no-rj`)
+      .replace(/=w\d+-h\d+[^?&]*/g, hasPortrait ? `=w${avatarDim}-h${avatarDim}-p-l90-rj` : `=w${avatarDim}-h${avatarDim}-c-k-c0x00ffffff-no-rj`);
   }
 
-  // 3. YouTube Music Official Square Album Covers: Retina 3x 1200x1200 master
+  // 3. YouTube Music / Apple Music Square Album Covers: sized to target dim (default 1200, lists 256)
+  if (clean.includes('mzstatic.com') && /\d+x\d+bb\.(jpg|png|webp)/i.test(clean)) {
+    return clean.replace(/\d+x\d+bb\.(jpg|png|webp)/i, `${dim}x${dim}bb.$1`);
+  }
   if (clean.includes('googleusercontent.com') || clean.includes('ytimg.com/image/')) {
     if (/=w\d+-h\d+[^?&]*/.test(clean)) {
       const hasPortrait = /=w\d+-h\d+[^?&]*-p\b/.test(clean);
-      return clean.replace(/=w\d+-h\d+[^?&]*/, hasPortrait ? '=w1200-h1200-p-l95-rj' : '=w1200-h1200-l95-rj');
+      return clean.replace(/=w\d+-h\d+[^?&]*/, hasPortrait ? `=w${dim}-h${dim}-p-l90-rj` : `=w${dim}-h${dim}-l90-rj`);
     }
     if (/=s\d+[^?&]*/.test(clean)) {
-      return clean.replace(/=s\d+[^?&]*/, '=s1200-l95-rj');
+      return clean.replace(/=s\d+[^?&]*/, `=s${dim}-l90-rj`);
     }
     const separator = clean.includes('?') ? '&' : '=';
-    return `${clean}${separator}w1200-h1200-l95-rj`;
+    return `${clean}${separator}w${dim}-h${dim}-l90-rj`;
   }
 
-  // 4. YouTube Video Thumbnails: keep consistent clean HD thumbnail (16:9 hq720 avoids 4:3 black bars)
+  // 4. YouTube Video Thumbnails: mqdefault for small list thumbnails, hq720 for hero/player
   if (clean.includes('ytimg.com/vi/') || clean.includes('/vi/')) {
     const vid = clean.split('/vi/')[1]?.split('/')[0];
     if (vid && vid.length >= 8) {
-      return `https://i.ytimg.com/vi/${vid}/hq720.jpg`;
+      return dim <= 320
+        ? `https://i.ytimg.com/vi/${vid}/mqdefault.jpg`
+        : `https://i.ytimg.com/vi/${vid}/hq720.jpg`;
     }
   }
 
   // 5. Fallback with videoId
   if (resolvedVid && resolvedVid.length >= 8) {
-    return `https://i.ytimg.com/vi/${resolvedVid}/hq720.jpg`;
+    return dim <= 320
+      ? `https://i.ytimg.com/vi/${resolvedVid}/mqdefault.jpg`
+      : `https://i.ytimg.com/vi/${resolvedVid}/hq720.jpg`;
   }
 
   return clean;
@@ -403,12 +413,13 @@ export const getUniversalStudioArtworkSource = (
   title?: string,
   artist?: string,
   videoId?: string,
-  options?: { preferMaxRes?: boolean }
+  options?: { preferMaxRes?: boolean; targetSize?: number }
 ): ImageSource[] => {
   const cleanTitle = (title || '').toLowerCase().trim();
   const cleanArtist = (artist || '').toLowerCase().trim();
   const resolvedVid = videoId || (url && url.includes('/vi/') ? url.split('/vi/')[1]?.split('/')[0] : null);
   const preferMaxRes = Boolean(options?.preferMaxRes);
+  const targetSize = options?.targetSize;
 
   const sources: ImageSource[] = [];
   const addedUris = new Set<string>();
@@ -430,35 +441,48 @@ export const getUniversalStudioArtworkSource = (
   const isOfficialYtmSquare =
     Boolean(sanitizedUrl && (sanitizedUrl.includes('googleusercontent.com') || sanitizedUrl.includes('ytimg.com/image/')));
 
-  // 1. Official YouTube Music Square Album Cover (1200x1200) + preserve raw URL right behind it as fallback
+  // 1. Official YouTube Music / Apple Music Square Album Cover sized to targetSize (default 1200, lists 256)
   if (isOfficialYtmSquare && sanitizedUrl) {
-    pushSource(getUniversalStudioArtwork(sanitizedUrl, title, artist, videoId));
+    pushSource(getUniversalStudioArtwork(sanitizedUrl, title, artist, videoId, targetSize));
+    pushSource(sanitizedUrl);
+  } else if (sanitizedUrl && sanitizedUrl.includes('mzstatic.com') && targetSize) {
+    pushSource(getUniversalStudioArtwork(sanitizedUrl, title, artist, videoId, targetSize));
     pushSource(sanitizedUrl);
   } else if (sanitizedUrl && (sanitizedUrl.startsWith('http') || sanitizedUrl.startsWith('file://'))) {
-    // Prefer widescreen HD hq720 before 4:3 hqdefault so square carousel cards avoid baked black bars
+    // Prefer widescreen HD hq720 (or mqdefault for small list thumbnails) before 4:3 hqdefault
     if (resolvedVid && resolvedVid.length >= 8 && sanitizedUrl.includes('ytimg.com/vi/')) {
-      const isLetterboxedDefault =
-        sanitizedUrl.includes('/hqdefault.jpg') || sanitizedUrl.includes('/default.jpg');
-      if (!isLetterboxedDefault && !sanitizedUrl.includes('/maxresdefault.jpg')) {
+      if (targetSize && targetSize <= 320) {
+        pushSource(`https://i.ytimg.com/vi/${resolvedVid}/mqdefault.jpg`);
+        pushSource(`https://i.ytimg.com/vi/${resolvedVid}/hqdefault.jpg`);
+      } else {
+        const isLetterboxedDefault =
+          sanitizedUrl.includes('/hqdefault.jpg') || sanitizedUrl.includes('/default.jpg');
+        if (!isLetterboxedDefault && !sanitizedUrl.includes('/maxresdefault.jpg')) {
+          pushSource(sanitizedUrl);
+        }
+        pushSource(`https://i.ytimg.com/vi/${resolvedVid}/hq720.jpg`);
+        if (preferMaxRes && sanitizedUrl.includes('/maxresdefault.jpg')) {
+          pushSource(sanitizedUrl);
+        }
+        pushSource(`https://i.ytimg.com/vi/${resolvedVid}/sddefault.jpg`);
         pushSource(sanitizedUrl);
       }
-      pushSource(`https://i.ytimg.com/vi/${resolvedVid}/hq720.jpg`);
-      if (preferMaxRes && sanitizedUrl.includes('/maxresdefault.jpg')) {
-        pushSource(sanitizedUrl);
-      }
-      pushSource(`https://i.ytimg.com/vi/${resolvedVid}/sddefault.jpg`);
-      pushSource(sanitizedUrl);
     } else {
       pushSource(sanitizedUrl);
     }
   }
 
-  // 2. Reliable YouTube Video Thumbnail Cascade (sddefault -> hqdefault -> mqdefault always present on YT)
+  // 2. Reliable YouTube Video Thumbnail Cascade
   if (resolvedVid && resolvedVid.length >= 8) {
-    pushSource(`https://i.ytimg.com/vi/${resolvedVid}/hq720.jpg`);
-    pushSource(`https://i.ytimg.com/vi/${resolvedVid}/sddefault.jpg`);
-    pushSource(`https://i.ytimg.com/vi/${resolvedVid}/hqdefault.jpg`);
-    pushSource(`https://i.ytimg.com/vi/${resolvedVid}/mqdefault.jpg`);
+    if (targetSize && targetSize <= 320) {
+      pushSource(`https://i.ytimg.com/vi/${resolvedVid}/mqdefault.jpg`);
+      pushSource(`https://i.ytimg.com/vi/${resolvedVid}/hqdefault.jpg`);
+    } else {
+      pushSource(`https://i.ytimg.com/vi/${resolvedVid}/hq720.jpg`);
+      pushSource(`https://i.ytimg.com/vi/${resolvedVid}/sddefault.jpg`);
+      pushSource(`https://i.ytimg.com/vi/${resolvedVid}/hqdefault.jpg`);
+      pushSource(`https://i.ytimg.com/vi/${resolvedVid}/mqdefault.jpg`);
+    }
   }
 
   // 3. Cached studio cover as fallback if not already added first
@@ -502,8 +526,8 @@ export async function prewarmSmartCoverNativeAsync(params: {
         studioArtworkCache.set(key, res.resolvedUrl);
         if (vid) studioArtworkCache.set(vid, res.resolvedUrl);
         if (res.palette) {
-          seedExtractedCoverPalette(res.resolvedUrl, res.palette);
-          if (thumb) seedExtractedCoverPalette(thumb, res.palette);
+          seedExtractedCoverPalette(res.resolvedUrl, res.palette, vid);
+          if (thumb) seedExtractedCoverPalette(thumb, res.palette, vid);
         }
         ExpoImage.prefetch(res.resolvedUrl).catch(() => {});
         return res.resolvedUrl;

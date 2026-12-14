@@ -18,11 +18,14 @@ import { AuthPromptModal, setupAuthPrompt } from './src/components/AuthPromptMod
 import { navigationRef } from './src/navigation/navigationService';
 import { UnifiedPlayerSheet } from './src/components/UnifiedPlayerSheet';
 import { GlobalAudioBridge } from './src/components/GlobalAudioBridge';
+import { Image } from 'expo-image';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { SetupService } from './src/lib/trackPlayerServices';
-import { configureAudioSession } from './src/services/audioSessionService';
+import { SetupService, setTrackPlayerBackgroundMode } from './src/lib/trackPlayerServices';
+import { setFirestoreNetworkEnabled } from './src/lib/firebase';
+import { configureAudioSession, stopSilentBackgroundKeepAlive } from './src/services/audioSessionService';
+import { nativeAudioService } from './src/services/nativeAudioService';
 import { useAudioStore } from './src/store/useAudioStore';
-import { initNetworkMonitor } from './src/services/networkService';
+import { initNetworkMonitor, useNetworkStore } from './src/services/networkService';
 import { OfflineGuardModal } from './src/components/OfflineGuardModal';
 import { OfflineStatusBanner } from './src/components/OfflineStatusBanner';
 import { inspectOfflineStorage } from './src/services/downloadService';
@@ -108,9 +111,11 @@ export default function App() {
       }),
     });
 
-    // ⚡ Silent iOS Fast OTA Check & Background Pre-Fetch (0ms startup impact)
+    // ⚡ Silent iOS Fast OTA Check & Background Pre-Fetch (skipped completely while offline)
     const otaTimer = setTimeout(() => {
-      useUpdateStore.getState().checkAndStageOtaInBackground().catch(() => {});
+      if (useNetworkStore.getState().isOnline && AppState.currentState === 'active') {
+        useUpdateStore.getState().checkAndStageOtaInBackground().catch(() => {});
+      }
     }, 4500);
 
     // 🔔 Open OTA Update Progress Modal when user taps the system update notification (foreground or cold launch)
@@ -138,17 +143,13 @@ export default function App() {
 
     let lastForegroundOtaCheck = Date.now();
 
-    // 🚀 Enable Background Audio & Professional Mode (SetupService first so TrackPlayer is 100% ready at 0ms)
+    // 🚀 Prepare TrackPlayer lazily without activating AVAudioSession / silent keep-alive until play starts
     const setupAudio = async () => {
       try {
         const savedBg = await AsyncStorage.getItem('@nouble_background_playback_pref');
         const bgEnabled = savedBg !== null ? savedBg === 'true' : true;
         await SetupService();
         useAudioStore.getState().setBackgroundAudioEnabled(bgEnabled);
-        await configureAudioSession(bgEnabled, false, 'youtube');
-        if (bgEnabled) {
-          require('./src/services/audioSessionService').prewarmSilentBackgroundAnchor().catch(() => {});
-        }
       } catch (e) {
         console.warn('Audio Setup Error:', e);
       }
@@ -174,25 +175,44 @@ export default function App() {
       } catch {}
     }, 1400);
 
-    // 📱 Deterministic AppState Background Audio Guard
+    // 📱 Ultra-Low-Footprint Background Lifecycle & Deterministic Background Audio Guard
     const appStateSubscription = AppState.addEventListener('change', (nextAppState) => {
-      const { isPlaying, backgroundAudioEnabled, pauseTrack } = useAudioStore.getState();
+      const { isPlaying, backgroundAudioEnabled, activeEngine, pauseTrack } = useAudioStore.getState();
 
-      // When Background Playback is OFF: exiting the app or locking the phone ('background') stops playback completely.
-      if (nextAppState === 'background' && !backgroundAudioEnabled) {
-        if (isPlaying) {
+      if (nextAppState === 'background') {
+        // 1. Silence Firestore long-polling retries while user is in another app or screen is locked
+        setFirestoreNetworkEnabled(false).catch(() => {});
+        // 2. Stop 2x-3x/sec native-to-JS progress bridge wakeups so iOS hardware AVPlayer runs at ~1% CPU
+        setTrackPlayerBackgroundMode(true).catch(() => {});
+        nativeAudioService.setBackgroundPowerSaving(true);
+        // 3. Hand decoded artwork bitmap RAM back to iOS so other apps stay lag-free
+        Image.clearMemoryCache().catch(() => {});
+
+        // 4. Never keep the silent PCM anchor running for native/paused playback
+        if (!backgroundAudioEnabled || !isPlaying || activeEngine === 'native') {
+          stopSilentBackgroundKeepAlive();
+        }
+        // 5. When Background Playback is OFF: exiting the app or locking stops playback completely
+        if (!backgroundAudioEnabled && isPlaying) {
           console.log('[Background Guard] App backgrounded/locked with background audio OFF -> Stopping playback');
           pauseTrack();
         }
-      }
-      // Only refresh if session mode was not already set for active engine
-      if (nextAppState === 'active' && backgroundAudioEnabled && isPlaying) {
-        configureAudioSession(true, false, useAudioStore.getState().activeEngine).catch(() => {});
-      }
-      // Check OTA silently when returning to foreground (throttled every 10 minutes)
-      if (nextAppState === 'active' && Date.now() - lastForegroundOtaCheck > 10 * 60 * 1000) {
-        lastForegroundOtaCheck = Date.now();
-        useUpdateStore.getState().checkAndStageOtaInBackground().catch(() => {});
+      } else if (nextAppState === 'active') {
+        const isOnlineNow = useNetworkStore.getState().isOnline;
+        // Restore Firestore transport ONLY when actually online
+        setFirestoreNetworkEnabled(isOnlineNow).catch(() => {});
+        // Restore live foreground timeline ticks & snap immediately to current timestamp
+        setTrackPlayerBackgroundMode(false).catch(() => {});
+        nativeAudioService.setBackgroundPowerSaving(false);
+
+        if (backgroundAudioEnabled && isPlaying) {
+          configureAudioSession(true, false, activeEngine).catch(() => {});
+        }
+        // Check OTA silently when returning to foreground ONLY while online (throttled every 10 minutes)
+        if (isOnlineNow && Date.now() - lastForegroundOtaCheck > 10 * 60 * 1000) {
+          lastForegroundOtaCheck = Date.now();
+          useUpdateStore.getState().checkAndStageOtaInBackground().catch(() => {});
+        }
       }
     });
 

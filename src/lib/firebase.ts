@@ -7,7 +7,13 @@ import {
   // @ts-ignore: getReactNativePersistence is exported in RN bundle of firebase/auth
   getReactNativePersistence,
 } from 'firebase/auth';
-import { getFirestore, initializeFirestore, Firestore } from 'firebase/firestore';
+import {
+  disableNetwork,
+  enableNetwork,
+  getFirestore,
+  initializeFirestore,
+  Firestore,
+} from 'firebase/firestore';
 
 export const firebaseConfig = {
   apiKey: 'AIzaSyAEU3BZteq_OvKEWmK7GKJZAZH5zV4WTNs',
@@ -44,3 +50,20 @@ try {
 export const firebaseApp = app;
 export const auth = authInstance;
 export const db: Firestore = dbInstance;
+
+// Idempotent Firestore network toggle so `experimentalForceLongPolling` NEVER spins
+// background/offline XHR retry loops when the device has no internet or is in another app.
+let _firestoreNetworkEnabled: boolean | null = null;
+export const setFirestoreNetworkEnabled = async (enabled: boolean): Promise<void> => {
+  if (_firestoreNetworkEnabled === enabled) return;
+  _firestoreNetworkEnabled = enabled;
+  try {
+    if (enabled) {
+      await enableNetwork(dbInstance);
+    } else {
+      await disableNetwork(dbInstance);
+    }
+  } catch {
+    // Non-fatal if Firestore is mid-transition
+  }
+};

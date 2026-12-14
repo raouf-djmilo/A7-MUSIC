@@ -21,6 +21,7 @@ import { useIsFocused, useNavigation } from '@react-navigation/native';
 
 import { useAuth } from '../providers/AuthProvider';
 import { useAudioStore } from '../store/useAudioStore';
+import { usePlaybackProgressStore } from '../store/usePlaybackProgressStore';
 import { useLanguageStore } from '../store/useLanguageStore';
 import { useTheme } from '../theme/ThemeContext';
 import { useNetworkStore } from '../services/networkService';
@@ -418,8 +419,20 @@ export const MusicSearch = ({ route }: any) => {
     performSearch(debouncedQuery);
   }, [debouncedQuery, isOnline, offlineReadyTracks]);
 
+  const searchAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    return () => {
+      searchAbortRef.current?.abort();
+      searchAbortRef.current = null;
+    };
+  }, []);
+
   const performSearch = async (searchTerm: string) => {
     if (!searchTerm.trim()) return;
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+      searchAbortRef.current = null;
+    }
 
     if (!useNetworkStore.getState().isOnline) {
       const needle = searchTerm.trim().toLowerCase();
@@ -450,11 +463,15 @@ export const MusicSearch = ({ route }: any) => {
       return;
     }
 
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
     setLoading(true);
     try {
-      const unified = await searchUnifiedMusicCatalog(searchTerm);
+      const unified = await searchUnifiedMusicCatalog(searchTerm, controller.signal);
+      if (controller.signal.aborted) return;
       const tracks = unified.tracks || [];
-      const albumsList = unified.albums || (await searchYouTubePlaylists(searchTerm).catch(() => [] as ArtistAlbumItem[]));
+      const albumsList = unified.albums || (await searchYouTubePlaylists(searchTerm, controller.signal).catch(() => [] as ArtistAlbumItem[]));
+      if (controller.signal.aborted) return;
       const accountsList = unified.accounts || (unified.artist ? [unified.artist] : []);
 
       learnFromSignal(
@@ -499,7 +516,10 @@ export const MusicSearch = ({ route }: any) => {
     } catch {
       // Keep last state
     } finally {
-      setLoading(false);
+      if (searchAbortRef.current === controller) {
+        searchAbortRef.current = null;
+        setLoading(false);
+      }
     }
   };
 
@@ -838,7 +858,7 @@ export const MusicSearch = ({ route }: any) => {
               if (query.trim()) handleCommitSearch(query);
               if (isCurrent) {
                 const s = useAudioStore.getState();
-                if (!s.isPlaying && s.activeEngine === 'youtube' && s.positionMillis <= 1200) {
+                if (!s.isPlaying && s.activeEngine === 'youtube' && usePlaybackProgressStore.getState().positionMillis <= 1200) {
                   playTrack(item, results?.tracks || [item], index, 'Search');
                 } else {
                   togglePlay();

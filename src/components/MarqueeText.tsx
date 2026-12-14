@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import {
+  AppState,
   StyleProp,
   StyleSheet,
   Text,
@@ -110,6 +111,8 @@ export interface MarqueeTextProps {
   centered?: boolean;
   isDark?: boolean;
   ambientHue?: string | number;
+  isVisible?: boolean;
+  isActive?: boolean;
 }
 
 /**
@@ -137,7 +140,17 @@ export const MarqueeText: React.FC<MarqueeTextProps> = React.memo(
     centered = false,
     isDark = true,
     ambientHue,
+    isVisible = true,
+    isActive = true,
   }) => {
+    const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
+
+    useEffect(() => {
+      const sub = AppState.addEventListener('change', (nextState) => {
+        setIsAppActive(nextState === 'active');
+      });
+      return () => sub.remove();
+    }, []);
     const rawId = useId();
     const safeUid = useMemo(() => rawId.replace(/[^a-zA-Z0-9_-]/g, ''), [rawId]);
     const maskGradId = `mq_grad_${safeUid}`;
@@ -190,7 +203,7 @@ export const MarqueeText: React.FC<MarqueeTextProps> = React.memo(
       cancelAnimation(offsetX);
       offsetX.value = 0;
 
-      if (!shouldScroll) return;
+      if (!shouldScroll || !isVisible || !isActive || !isAppActive) return;
 
       const travelPx = loopMode === 'circular' ? cycleWidth : overflow + 10;
       const travelMs = Math.max(2000, Math.round((travelPx / Math.max(12, speedPxPerSec)) * 1000));
@@ -247,6 +260,9 @@ export const MarqueeText: React.FC<MarqueeTextProps> = React.memo(
       hasRTL,
       text,
       offsetX,
+      isVisible,
+      isActive,
+      isAppActive,
     ]);
 
     const animatedGroupProps = useAnimatedProps(() => ({

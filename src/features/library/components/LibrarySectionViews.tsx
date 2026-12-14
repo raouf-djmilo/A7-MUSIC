@@ -1,13 +1,19 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   FlatList,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
   RefreshControl,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import Animated, {
+  useAnimatedScrollHandler,
+  useSharedValue,
+} from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -39,7 +45,10 @@ import { LibrarySubHeader } from './LibrarySubHeader';
 import { LibraryTrackRow } from './LibraryTrackRow';
 import { MixEditorialCover } from '../../home/components/MixEditorialCover';
 import { CompactQueuePill } from '../../downloads/components/CompactQueuePill';
-import { DownloadedLiquidGlassBar } from '../../downloads/components/DownloadedLiquidGlassBar';
+import {
+  DOWNLOAD_TAB_ORDER,
+  DownloadedLiquidGlassBar,
+} from '../../downloads/components/DownloadedLiquidGlassBar';
 import { DownloadedVideoPlayerModal } from '../../downloads/components/DownloadedVideoPlayerModal';
 import { DownloadedVideoRow } from '../../downloads/components/DownloadedVideoRow';
 import { getPlatformMeta } from '../../downloads/core/platformMetadata';
@@ -296,7 +305,7 @@ export const LibrarySectionScreen: React.FC<LibrarySectionScreenProps> = React.m
     onOpenQueueManager,
     requestedDownloadTab,
   }) => {
-    const { isLandscape, safeInsets } = useDynamicOrientationMotion();
+    const { width: screenWidth, isLandscape, safeInsets } = useDynamicOrientationMotion();
     const miniPlayerBottomGap = useMiniPlayerBottomGap();
     const { onScroll: onDockScroll } = useDockScrollTracker();
 
@@ -307,10 +316,63 @@ export const LibrarySectionScreen: React.FC<LibrarySectionScreenProps> = React.m
     const [downloadTab, setDownloadTab] = useState<DownloadSegmentTab>('app_music');
     const [activeVideoPreview, setActiveVideoPreview] = useState<DownloadedTrack | null>(null);
 
+    const pageWidth = Math.max(320, screenWidth);
+    const pagerRef = useRef<any>(null);
+    const pagerProgressSV = useSharedValue(0);
+    const pageWidthSV = useSharedValue(pageWidth);
+    const downloadTabRef = useRef<DownloadSegmentTab>(downloadTab);
+    downloadTabRef.current = downloadTab;
+
+    useEffect(() => {
+      pageWidthSV.value = pageWidth;
+      if (section === 'downloaded') {
+        const idx = Math.max(0, DOWNLOAD_TAB_ORDER.indexOf(downloadTabRef.current));
+        pagerProgressSV.value = idx;
+        pagerRef.current?.scrollTo?.({ x: idx * pageWidth, animated: false });
+      }
+    }, [pageWidth, pageWidthSV, section, pagerProgressSV]);
+
+    const handleSelectDownloadTab = useCallback(
+      (nextTab: DownloadSegmentTab) => {
+        const idx = Math.max(0, DOWNLOAD_TAB_ORDER.indexOf(nextTab));
+        setIsSelectMode(false);
+        setSelectedIds([]);
+        setDownloadTab(nextTab);
+        pagerRef.current?.scrollTo?.({ x: idx * pageWidth, animated: true });
+      },
+      [pageWidth]
+    );
+
+    const handlePagerScroll = useAnimatedScrollHandler({
+      onScroll: (event: any) => {
+        const w = Math.max(1, pageWidthSV.value);
+        const raw = event.contentOffset.x / w;
+        pagerProgressSV.value = Math.max(0, Math.min(DOWNLOAD_TAB_ORDER.length - 1, raw));
+      },
+    });
+
+    const handlePagerMomentumEnd = useCallback(
+      (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+        const w = Math.max(1, pageWidth);
+        const idx = Math.max(
+          0,
+          Math.min(DOWNLOAD_TAB_ORDER.length - 1, Math.round(e.nativeEvent.contentOffset.x / w))
+        );
+        const nextTab = DOWNLOAD_TAB_ORDER[idx];
+        if (nextTab && nextTab !== downloadTab) {
+          Haptics.selectionAsync().catch(() => {});
+          setIsSelectMode(false);
+          setSelectedIds([]);
+          setDownloadTab(nextTab);
+        }
+      },
+      [pageWidth, downloadTab]
+    );
+
     // Sync target segment tab when a download completes from Link Hub
     useEffect(() => {
       if (requestedDownloadTab?.tab) {
-        setDownloadTab(requestedDownloadTab.tab);
+        handleSelectDownloadTab(requestedDownloadTab.tab);
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [requestedDownloadTab?.nonce]);
@@ -544,11 +606,8 @@ export const LibrarySectionScreen: React.FC<LibrarySectionScreenProps> = React.m
               <DownloadedLiquidGlassBar
                 inlineInHeader
                 activeTab={downloadTab}
-                onChangeTab={(nextTab) => {
-                  setIsSelectMode(false);
-                  setSelectedIds([]);
-                  setDownloadTab(nextTab);
-                }}
+                onChangeTab={handleSelectDownloadTab}
+                scrollProgressSV={pagerProgressSV}
                 isDark={isDark}
                 isAr={isAr}
                 isLandscape={isLandscape}
@@ -730,9 +789,10 @@ export const LibrarySectionScreen: React.FC<LibrarySectionScreenProps> = React.m
               keyExtractor={(item, idx) => `art-${item.id}-${idx}`}
               showsVerticalScrollIndicator={false}
               scrollEventThrottle={16}
-              initialNumToRender={14}
-              maxToRenderPerBatch={10}
-              windowSize={7}
+              initialNumToRender={10}
+              maxToRenderPerBatch={8}
+              windowSize={5}
+              removeClippedSubviews={true}
               onScroll={onDockScroll}
               columnWrapperStyle={
                 gridCols === 2 ? { gap: 18, justifyContent: 'space-between' } : undefined
@@ -843,9 +903,10 @@ export const LibrarySectionScreen: React.FC<LibrarySectionScreenProps> = React.m
               keyExtractor={(item, idx) => `alb-${item.id}-${idx}`}
               showsVerticalScrollIndicator={false}
               scrollEventThrottle={16}
-              initialNumToRender={14}
-              maxToRenderPerBatch={10}
-              windowSize={7}
+              initialNumToRender={10}
+              maxToRenderPerBatch={8}
+              windowSize={5}
+              removeClippedSubviews={true}
               onScroll={onDockScroll}
               columnWrapperStyle={
                 gridCols === 2 ? { gap: 18, justifyContent: 'space-between' } : undefined
@@ -893,7 +954,7 @@ export const LibrarySectionScreen: React.FC<LibrarySectionScreenProps> = React.m
 
                       <View style={[styles.squareThumbWrap, { borderColor: palette.hairline }]}>
                         <CachedArtwork
-                          source={getUniversalStudioArtworkSource(item.cover, item.title, item.artist)}
+                          source={getUniversalStudioArtworkSource(item.cover, item.title, item.artist, undefined, { targetSize: 256 })}
                           uri={item.cover}
                           title={item.title}
                           artist={item.artist}
@@ -902,6 +963,7 @@ export const LibrarySectionScreen: React.FC<LibrarySectionScreenProps> = React.m
                           style={styles.squareThumb}
                           borderRadius={7}
                           isDark={isDark}
+                          allowDownscaling={true}
                           fallbackIcon="albums-outline"
                         />
                       </View>
@@ -951,9 +1013,10 @@ export const LibrarySectionScreen: React.FC<LibrarySectionScreenProps> = React.m
               keyExtractor={(item, idx) => `lib-song-${item.videoId}-${idx}`}
               showsVerticalScrollIndicator={false}
               scrollEventThrottle={16}
-              initialNumToRender={14}
-              maxToRenderPerBatch={10}
-              windowSize={7}
+              initialNumToRender={10}
+              maxToRenderPerBatch={8}
+              windowSize={5}
+              removeClippedSubviews={true}
               onScroll={onDockScroll}
               contentContainerStyle={[
                 styles.listContent,
@@ -1031,271 +1094,318 @@ export const LibrarySectionScreen: React.FC<LibrarySectionScreenProps> = React.m
           )}
 
           {section === 'downloaded' && (
-            <FlatList
-              data={activeSegmentDownloads}
-              keyExtractor={(item, idx) => `dl-${downloadTab}-${item.videoId}-${idx}`}
-              extraData={isSelectMode ? `${downloadTab}-${selectedIds.join(',')}` : downloadTab}
-              showsVerticalScrollIndicator={false}
-              keyboardShouldPersistTaps="handled"
-              scrollEventThrottle={16}
-              initialNumToRender={14}
-              maxToRenderPerBatch={10}
-              windowSize={7}
-              onScroll={onDockScroll}
-              contentContainerStyle={[
-                styles.listContent,
-                {
-                  paddingHorizontal: horizontalPad,
-                  paddingBottom: miniPlayerBottomGap + 24,
-                  flexGrow: 0,
-                },
-              ]}
-              refreshControl={
-                <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.textPrimary} />
-              }
-              ListHeaderComponent={
-                <View>
-                  {/* Isolated 250ms-throttled Compact Queue Pill (replaces 50 stacked progress rows) */}
-                  <CompactQueuePill
-                    isDark={isDark}
-                    isAr={isAr}
-                    palette={palette}
-                    onOpenQueueManager={() => onOpenQueueManager?.()}
-                  />
+            <View style={styles.downloadedPagerRoot}>
+              {/* Isolated 250ms-throttled Compact Queue Pill shared cleanly above all 3 Downloaded tabs */}
+              <View style={{ paddingHorizontal: horizontalPad }}>
+                <CompactQueuePill
+                  isDark={isDark}
+                  isAr={isAr}
+                  palette={palette}
+                  onOpenQueueManager={() => onOpenQueueManager?.()}
+                />
+              </View>
 
-                  {/* Isolated Play / Shuffle ONLY for Audio tabs (App Music / Imported) */}
-                  {downloadTab !== 'videos' && activeSegmentDownloads.length > 0 && !isSelectMode && (
-                    <View style={[styles.quickPlayRow, { flexDirection: rowDirection }]}>
-                      <TouchableOpacity
-                        activeOpacity={0.78}
-                        onPress={() => onPlayAllDownloads(activeSegmentDownloads, false)}
-                        style={[
-                          styles.quickPlayBtn,
-                          { backgroundColor: palette.surfaceSubtle, flexDirection: rowDirection },
-                        ]}
-                      >
-                        <Ionicons name="play" size={16} color={palette.accent} />
-                        <Text style={[styles.quickPlayTxt, { color: palette.accent }]}>
-                          {isAr ? 'تشغيل' : 'Play'}
-                        </Text>
-                      </TouchableOpacity>
+              {/* Silky 3-Page Horizontal Swipeable Pager (Music | Import | Video) synced 2-way with top bar */}
+              <Animated.ScrollView
+                ref={pagerRef}
+                horizontal
+                pagingEnabled
+                directionalLockEnabled
+                bounces={false}
+                showsHorizontalScrollIndicator={false}
+                keyboardDismissMode="on-drag"
+                keyboardShouldPersistTaps="handled"
+                scrollEventThrottle={16}
+                onScroll={handlePagerScroll}
+                onMomentumScrollEnd={handlePagerMomentumEnd}
+                style={styles.downloadedPagerScroll}
+              >
+                {DOWNLOAD_TAB_ORDER.map((tabKey) => {
+                  const pageItems =
+                    tabKey === 'videos'
+                      ? downloadedVideoItems
+                      : tabKey === 'imported'
+                        ? importedAudioTracks
+                        : appMusicTracks;
+                  const isVideoPage = tabKey === 'videos';
+                  const isMusicPage = tabKey === 'app_music';
+                  const isActivePage = downloadTab === tabKey;
 
-                      <TouchableOpacity
-                        activeOpacity={0.78}
-                        onPress={() => onPlayAllDownloads(activeSegmentDownloads, true)}
-                        style={[
-                          styles.quickPlayBtn,
-                          { backgroundColor: palette.surfaceSubtle, flexDirection: rowDirection },
-                        ]}
-                      >
-                        <Ionicons name="shuffle" size={16} color={palette.accent} />
-                        <Text style={[styles.quickPlayTxt, { color: palette.accent }]}>
-                          {isAr ? 'عشوائي' : 'Shuffle'}
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-                  )}
-                </View>
-              }
-              ListEmptyComponent={
-                filteredCloudDownloads.length === 0 ? (
-                  <View style={styles.compactEmptyWrap}>
-                    <Ionicons
-                      name={
-                        downloadTab === 'videos'
-                          ? 'videocam-outline'
-                          : downloadTab === 'imported'
-                            ? 'cloud-download-outline'
-                            : 'musical-notes-outline'
-                      }
-                      size={40}
-                      color={palette.textMuted}
-                    />
-                    <Text
-                      style={[
-                        styles.emptyTitle,
-                        { color: palette.textPrimary, writingDirection },
-                      ]}
-                    >
-                      {downloadTab === 'app_music'
-                        ? isAr
-                          ? 'لا توجد أغاني محمّلة من التطبيق'
-                          : 'No App Music Downloaded'
-                        : downloadTab === 'imported'
-                          ? isAr
-                            ? 'لا توجد موسيقى مستوردة'
-                            : 'No Imported Music'
-                          : isAr
-                            ? 'لا توجد فيديوهات محمّلة'
-                            : 'No Downloaded Videos'}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.emptyMessage,
-                        { color: palette.textMuted, writingDirection },
-                      ]}
-                    >
-                      {downloadTab === 'app_music'
-                        ? isAr
-                          ? 'الأغاني التي تحمّلها من داخل A7 Music ستظهر هنا للاستماع أوفلاين.'
-                          : 'Songs you download inside A7 Music appear here for offline playback.'
-                        : downloadTab === 'imported'
-                          ? isAr
-                            ? 'اضغط زر (⋯) في الأعلى لاستيراد أغنية أو ألبوم أو قائمة من Spotify أو Apple Music.'
-                            : 'Tap (⋯) in the top bar to import songs, albums, or playlists from Spotify or Apple Music.'
-                          : isAr
-                            ? 'اضغط زر (⋯) في الأعلى لتحميل فيديوهات من Instagram أو Facebook أو Snapchat أو TikTok أو X أو Pinterest.'
-                            : 'Tap (⋯) in the top bar to save videos from Instagram, Facebook, Snapchat, TikTok, X, or Pinterest.'}
-                    </Text>
-                    {downloadTab !== 'app_music' && onOpenLinkDownloader && (
-                      <TouchableOpacity
-                        activeOpacity={0.82}
-                        onPress={onOpenLinkDownloader}
-                        style={[styles.emptyCtaBtn, { backgroundColor: palette.accent }]}
-                      >
-                        <Text style={styles.emptyCtaText}>
-                          {isAr ? 'استيراد عبر رابط' : 'Import from Link'}
-                        </Text>
-                      </TouchableOpacity>
-                    )}
-                  </View>
-                ) : undefined
-              }
-              renderItem={({ item, index }) => {
-                if (downloadTab === 'videos') {
                   return (
-                    <DownloadedVideoRow
-                      item={item}
-                      isDark={isDark}
-                      isAr={isAr}
-                      palette={palette}
-                      selectable={isSelectMode}
-                      selected={selectedSet.has(item.videoId)}
-                      showDivider={index < activeSegmentDownloads.length - 1}
-                      onPress={() => {
-                        if (isSelectMode) {
-                          toggleSelectId(item.videoId);
-                        } else {
-                          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
-                          setActiveVideoPreview(item);
+                    <View key={tabKey} style={[styles.downloadedPage, { width: pageWidth }]}>
+                      <FlatList
+                        data={pageItems}
+                        keyExtractor={(item, idx) => `dl-${tabKey}-${item.videoId}-${idx}`}
+                        extraData={
+                          isSelectMode && isActivePage
+                            ? `${tabKey}-${selectedIds.join(',')}`
+                            : `${tabKey}-${currentTrack?.videoId || ''}-${isPlaying ? 1 : 0}`
                         }
-                      }}
-                      onMorePress={() => onManageDownload(item)}
-                    />
-                  );
-                }
-
-                const isCurrent = currentTrack?.videoId === item.videoId;
-                const platMeta = getPlatformMeta(item.sourcePlatform || inferSourcePlatform(item));
-                const sourceBadge =
-                  platMeta && platMeta.id !== 'youtube'
-                    ? isAr
-                      ? platMeta.nameAr
-                      : platMeta.name
-                    : item.bitrateLabel || (isAr ? 'صوت خام' : 'Raw Audio');
-                const subtitleLine = `${item.artist} • ${sourceBadge} • ${item.fileSizeMB}`;
-
-                return (
-                  <LibraryTrackRow
-                    title={item.title}
-                    subtitle={subtitleLine}
-                    artworkUri={item.artworkLocalUri || item.thumbnail}
-                    videoId={item.videoId}
-                    isCurrent={isCurrent}
-                    isPlaying={isPlaying}
-                    selectable={isSelectMode}
-                    selected={selectedSet.has(item.videoId)}
-                    isAr={isAr}
-                    isDark={isDark}
-                    palette={palette}
-                    showDivider={index < activeSegmentDownloads.length - 1}
-                    trailingAccessory={
-                      <DownloadedTrailingBadge videoId={item.videoId} palette={palette} />
-                    }
-                    onPress={() => {
-                      if (isSelectMode) {
-                        toggleSelectId(item.videoId);
-                      } else {
-                        onPlayDownload(item, index, activeSegmentDownloads);
-                      }
-                    }}
-                    onMorePress={() => onManageDownload(item)}
-                  />
-                );
-              }}
-              ListFooterComponent={
-                <View>
-                  {downloadTab === 'app_music' && filteredCloudDownloads.length > 0 && (
-                    <View style={styles.cloudFooterWrap}>
-                      <View style={[styles.cloudHeaderRow, { flexDirection: rowDirection }]}>
-                        <Text
-                          style={[
-                            styles.cloudSectionTitle,
-                            { color: palette.textSecondary, writingDirection },
-                          ]}
-                        >
-                          {isAr ? 'متوفر على حسابك لإعادة التحميل' : 'Available on Your Account'}
-                        </Text>
-                        <TouchableOpacity onPress={onRedownloadAllCloud} activeOpacity={0.75}>
-                          <Text style={[styles.cloudAllBtn, { color: palette.accent }]}>
-                            {isAr ? 'تحميل الكل' : 'Download All'}
-                          </Text>
-                        </TouchableOpacity>
-                      </View>
-
-                      {filteredCloudDownloads.map((item, idx) => (
-                        <LibraryTrackRow
-                          key={`cloud-${item.videoId}-${idx}`}
-                          title={item.title}
-                          subtitle={item.artist}
-                          artworkUri={item.thumbnail}
-                          videoId={item.videoId}
-                          isAr={isAr}
-                          isDark={isDark}
-                          palette={palette}
-                          showDivider={idx < filteredCloudDownloads.length - 1}
-                          trailingAccessory={
-                            <CloudItemTrailing
-                              item={item}
-                              palette={palette}
-                              onRedownload={onRedownloadCatalogItem}
-                              onRemove={onRemoveFromCloudCatalog}
-                            />
-                          }
-                          onPress={() => onRedownloadCatalogItem(item)}
-                        />
-                      ))}
-                    </View>
-                  )}
-
-                  {/* Minimal Apple Photos / Files-style bottom storage & count summary */}
-                  {Boolean(downloadedFooterSummary) && (
-                    <View
-                      style={[
-                        styles.storageFooterWrap,
-                        { borderTopColor: palette.hairline },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.storageFooterTxt,
-                          { color: palette.textMuted, writingDirection },
+                        showsVerticalScrollIndicator={false}
+                        directionalLockEnabled
+                        nestedScrollEnabled
+                        keyboardDismissMode="on-drag"
+                        keyboardShouldPersistTaps="handled"
+                        scrollEventThrottle={16}
+                        initialNumToRender={10}
+                        maxToRenderPerBatch={8}
+                        windowSize={5}
+                        removeClippedSubviews={true}
+                        onScroll={onDockScroll}
+                        contentContainerStyle={[
+                          styles.listContent,
+                          {
+                            paddingHorizontal: horizontalPad,
+                            paddingBottom: miniPlayerBottomGap + 24,
+                            flexGrow: pageItems.length === 0 ? 1 : 0,
+                          },
                         ]}
-                        numberOfLines={1}
-                      >
-                        {downloadedFooterSummary}
-                      </Text>
+                        refreshControl={
+                          <RefreshControl
+                            refreshing={refreshing}
+                            onRefresh={onRefresh}
+                            tintColor={palette.textPrimary}
+                          />
+                        }
+                        ListHeaderComponent={
+                          !isVideoPage && pageItems.length > 0 && !(isSelectMode && isActivePage) ? (
+                            <View style={[styles.quickPlayRow, { flexDirection: rowDirection }]}>
+                              <TouchableOpacity
+                                activeOpacity={0.78}
+                                onPress={() => onPlayAllDownloads(pageItems, false)}
+                                style={[
+                                  styles.quickPlayBtn,
+                                  { backgroundColor: palette.surfaceSubtle, flexDirection: rowDirection },
+                                ]}
+                              >
+                                <Ionicons name="play" size={16} color={palette.accent} />
+                                <Text style={[styles.quickPlayTxt, { color: palette.accent }]}>
+                                  {isAr ? 'تشغيل' : 'Play'}
+                                </Text>
+                              </TouchableOpacity>
+
+                              <TouchableOpacity
+                                activeOpacity={0.78}
+                                onPress={() => onPlayAllDownloads(pageItems, true)}
+                                style={[
+                                  styles.quickPlayBtn,
+                                  { backgroundColor: palette.surfaceSubtle, flexDirection: rowDirection },
+                                ]}
+                              >
+                                <Ionicons name="shuffle" size={16} color={palette.accent} />
+                                <Text style={[styles.quickPlayTxt, { color: palette.accent }]}>
+                                  {isAr ? 'عشوائي' : 'Shuffle'}
+                                </Text>
+                              </TouchableOpacity>
+                            </View>
+                          ) : undefined
+                        }
+                        ListEmptyComponent={
+                          !isMusicPage || filteredCloudDownloads.length === 0 ? (
+                            <View style={styles.compactEmptyWrap}>
+                              <Ionicons
+                                name={
+                                  isVideoPage
+                                    ? 'videocam-outline'
+                                    : tabKey === 'imported'
+                                      ? 'cloud-download-outline'
+                                      : 'musical-notes-outline'
+                                }
+                                size={40}
+                                color={palette.textMuted}
+                              />
+                              <Text
+                                style={[
+                                  styles.emptyTitle,
+                                  { color: palette.textPrimary, writingDirection },
+                                ]}
+                              >
+                                {isMusicPage
+                                  ? isAr
+                                    ? 'لا توجد أغاني محمّلة من التطبيق'
+                                    : 'No App Music Downloaded'
+                                  : tabKey === 'imported'
+                                    ? isAr
+                                      ? 'لا توجد موسيقى مستوردة'
+                                      : 'No Imported Music'
+                                    : isAr
+                                      ? 'لا توجد فيديوهات محمّلة'
+                                      : 'No Downloaded Videos'}
+                              </Text>
+                              <Text
+                                style={[
+                                  styles.emptyMessage,
+                                  { color: palette.textMuted, writingDirection },
+                                ]}
+                              >
+                                {isMusicPage
+                                  ? isAr
+                                    ? 'الأغاني التي تحمّلها من داخل A7 Music ستظهر هنا للاستماع أوفلاين.'
+                                    : 'Songs you download inside A7 Music appear here for offline playback.'
+                                  : tabKey === 'imported'
+                                    ? isAr
+                                      ? 'اضغط زر (⋯) في الأعلى لاستيراد أغنية أو ألبوم أو قائمة من Spotify أو Apple Music.'
+                                      : 'Tap (⋯) in the top bar to import songs, albums, or playlists from Spotify or Apple Music.'
+                                    : isAr
+                                      ? 'اضغط زر (⋯) في الأعلى لتحميل فيديوهات من Instagram أو Facebook أو Snapchat أو TikTok أو X أو Pinterest.'
+                                      : 'Tap (⋯) in the top bar to save videos from Instagram, Facebook, Snapchat, TikTok, X, or Pinterest.'}
+                              </Text>
+                              {!isMusicPage && onOpenLinkDownloader && (
+                                <TouchableOpacity
+                                  activeOpacity={0.82}
+                                  onPress={onOpenLinkDownloader}
+                                  style={[styles.emptyCtaBtn, { backgroundColor: palette.accent }]}
+                                >
+                                  <Text style={styles.emptyCtaText}>
+                                    {isAr ? 'استيراد عبر رابط' : 'Import from Link'}
+                                  </Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                          ) : undefined
+                        }
+                        renderItem={({ item, index }) => {
+                          if (isVideoPage) {
+                            return (
+                              <DownloadedVideoRow
+                                item={item}
+                                isDark={isDark}
+                                isAr={isAr}
+                                palette={palette}
+                                selectable={isSelectMode && isActivePage}
+                                selected={selectedSet.has(item.videoId)}
+                                showDivider={index < pageItems.length - 1}
+                                onPress={() => {
+                                  if (isSelectMode && isActivePage) {
+                                    toggleSelectId(item.videoId);
+                                  } else {
+                                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                                    setActiveVideoPreview(item);
+                                  }
+                                }}
+                                onMorePress={() => onManageDownload(item)}
+                              />
+                            );
+                          }
+
+                          const isCurrent = currentTrack?.videoId === item.videoId;
+                          const platMeta = getPlatformMeta(item.sourcePlatform || inferSourcePlatform(item));
+                          const sourceBadge =
+                            platMeta && platMeta.id !== 'youtube'
+                              ? isAr
+                                ? platMeta.nameAr
+                                : platMeta.name
+                              : item.bitrateLabel || (isAr ? 'صوت خام' : 'Raw Audio');
+                          const subtitleLine = `${item.artist} • ${sourceBadge} • ${item.fileSizeMB}`;
+
+                          return (
+                            <LibraryTrackRow
+                              title={item.title}
+                              subtitle={subtitleLine}
+                              artworkUri={item.artworkLocalUri || item.thumbnail}
+                              videoId={item.videoId}
+                              isCurrent={isCurrent}
+                              isPlaying={isPlaying}
+                              selectable={isSelectMode && isActivePage}
+                              selected={selectedSet.has(item.videoId)}
+                              isAr={isAr}
+                              isDark={isDark}
+                              palette={palette}
+                              showDivider={index < pageItems.length - 1}
+                              trailingAccessory={
+                                <DownloadedTrailingBadge videoId={item.videoId} palette={palette} />
+                              }
+                              onPress={() => {
+                                if (isSelectMode && isActivePage) {
+                                  toggleSelectId(item.videoId);
+                                } else {
+                                  onPlayDownload(item, index, pageItems);
+                                }
+                              }}
+                              onMorePress={() => onManageDownload(item)}
+                            />
+                          );
+                        }}
+                        ListFooterComponent={
+                          <View>
+                            {isMusicPage && filteredCloudDownloads.length > 0 && (
+                              <View style={styles.cloudFooterWrap}>
+                                <View style={[styles.cloudHeaderRow, { flexDirection: rowDirection }]}>
+                                  <Text
+                                    style={[
+                                      styles.cloudSectionTitle,
+                                      { color: palette.textSecondary, writingDirection },
+                                    ]}
+                                  >
+                                    {isAr ? 'متوفر على حسابك لإعادة التحميل' : 'Available on Your Account'}
+                                  </Text>
+                                  <TouchableOpacity onPress={onRedownloadAllCloud} activeOpacity={0.75}>
+                                    <Text style={[styles.cloudAllBtn, { color: palette.accent }]}>
+                                      {isAr ? 'تحميل الكل' : 'Download All'}
+                                    </Text>
+                                  </TouchableOpacity>
+                                </View>
+
+                                {filteredCloudDownloads.map((item, idx) => (
+                                  <LibraryTrackRow
+                                    key={`cloud-${item.videoId}-${idx}`}
+                                    title={item.title}
+                                    subtitle={item.artist}
+                                    artworkUri={item.thumbnail}
+                                    videoId={item.videoId}
+                                    isAr={isAr}
+                                    isDark={isDark}
+                                    palette={palette}
+                                    showDivider={idx < filteredCloudDownloads.length - 1}
+                                    trailingAccessory={
+                                      <CloudItemTrailing
+                                        item={item}
+                                        palette={palette}
+                                        onRedownload={onRedownloadCatalogItem}
+                                        onRemove={onRemoveFromCloudCatalog}
+                                      />
+                                    }
+                                    onPress={() => onRedownloadCatalogItem(item)}
+                                  />
+                                ))}
+                              </View>
+                            )}
+
+                            {/* Minimal Apple Photos / Files-style bottom storage & count summary */}
+                            {Boolean(downloadedFooterSummary) && (
+                              <View
+                                style={[
+                                  styles.storageFooterWrap,
+                                  { borderTopColor: palette.hairline },
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.storageFooterTxt,
+                                    { color: palette.textMuted, writingDirection },
+                                  ]}
+                                  numberOfLines={1}
+                                >
+                                  {downloadedFooterSummary}
+                                </Text>
+                              </View>
+                            )}
+                          </View>
+                        }
+                      />
                     </View>
-                  )}
-                </View>
-              }
-            />
+                  );
+                })}
+              </Animated.ScrollView>
+            </View>
           )}
         </RotationMotionContainer>
 
         {/* Isolated Fullscreen Offline Video Player (never disturbs Music Audio queue) */}
         <DownloadedVideoPlayerModal
           item={activeVideoPreview}
+          videos={downloadedVideoItems}
+          onSelectVideo={(nextVideo) => setActiveVideoPreview(nextVideo)}
           isAr={isAr}
           onClose={() => setActiveVideoPreview(null)}
         />
@@ -1306,6 +1416,16 @@ export const LibrarySectionScreen: React.FC<LibrarySectionScreenProps> = React.m
 
 const styles = StyleSheet.create({
   container: {
+    flex: 1,
+  },
+  downloadedPagerRoot: {
+    flex: 1,
+  },
+  downloadedPagerScroll: {
+    flex: 1,
+    direction: 'ltr',
+  },
+  downloadedPage: {
     flex: 1,
   },
   listContent: {

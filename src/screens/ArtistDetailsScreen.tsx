@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   View,
   Text,
@@ -15,19 +15,19 @@ import {
 } from 'react-native';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { BlurView } from 'expo-blur';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import {
   fetchArtistFullProfile,
   fetchArtistMoreTracks,
+  getCachedArtistProfileSync,
   ArtistFullProfile,
   ArtistAlbumItem,
 } from '../services/youtubeMusicService';
 import { useAudioStore, Track } from '../store/useAudioStore';
 import { useTheme } from '../theme/ThemeContext';
 import { useLanguageStore } from '../store/useLanguageStore';
-import { ThemeTokens } from '../theme/types';
+import { useNetworkStore } from '../services/networkService';
 import { RotationMotionContainer } from '../components/RotationMotionContainer';
 import { useDynamicOrientationMotion } from '../hooks/useDynamicOrientationMotion';
 import { useMiniPlayerBottomGap } from '../hooks/useMiniPlayerBottomGap';
@@ -35,20 +35,18 @@ import {
   getUniversalStudioArtworkSource,
   getUniversalArtistAvatar,
 } from '../utils/artworkHelper';
-import { LiquidGlassSurface } from '../components/LiquidGlassSurface';
-import { AppleReactiveBackdrop } from '../components/AppleReactiveBackdrop';
-import type { ReactiveCoverPalette } from '../services/coverColorExtractor';
+import { CachedArtwork } from '../features/music/components/CachedArtwork';
 import { useDockScrollTracker } from '../utils/scrollDockTracker';
 
-// ── Skeleton Shimmer Placeholder ──
-const SkeletonItem: React.FC<{ style: any }> = ({ style }) => {
-  const anim = useRef(new Animated.Value(0.3)).current;
+// ── Theme-Aware Shimmer Skeleton Block (Works cleanly in both Light & Dark Mode) ──
+const SkeletonBlock: React.FC<{ style: any; isDark: boolean }> = React.memo(({ style, isDark }) => {
+  const anim = useRef(new Animated.Value(0.38)).current;
 
   useEffect(() => {
     const loop = Animated.loop(
       Animated.sequence([
-        Animated.timing(anim, { toValue: 0.7, duration: 750, useNativeDriver: true }),
-        Animated.timing(anim, { toValue: 0.3, duration: 750, useNativeDriver: true }),
+        Animated.timing(anim, { toValue: 0.78, duration: 700, useNativeDriver: true }),
+        Animated.timing(anim, { toValue: 0.38, duration: 700, useNativeDriver: true }),
       ])
     );
     loop.start();
@@ -57,15 +55,47 @@ const SkeletonItem: React.FC<{ style: any }> = ({ style }) => {
 
   return (
     <Animated.View
-      style={[style, { opacity: anim, backgroundColor: 'rgba(255, 255, 255, 0.14)' }]}
+      style={[
+        style,
+        {
+          opacity: anim,
+          backgroundColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.09)',
+        },
+      ]}
     />
   );
-};
+});
 
+function buildFastAvatarUri(raw?: string | null, artistName?: string, targetDim: number = 512): string {
+  const resolved = getUniversalArtistAvatar(raw, artistName) || (raw || '').trim();
+  if (!resolved) return '';
+  if (resolved.includes('googleusercontent.com') || resolved.includes('ggpht.com')) {
+    const hasPortraitCrop = /=w\d+-h\d+[^?&]*-p\b/.test(resolved);
+    if (/=s\d+[^?&]*/.test(resolved)) {
+      return resolved.replace(/=s\d+[^?&]*/, `=s${targetDim}-c-k-c0x00ffffff-no-rj`);
+    }
+    if (/=w\d+-h\d+[^?&]*/.test(resolved)) {
+      return resolved.replace(
+        /=w\d+-h\d+[^?&]*/,
+        hasPortraitCrop ? `=w${targetDim}-h${targetDim}-p-l88-rj` : `=w${targetDim}-h${targetDim}-l88-rj`
+      );
+    }
+  }
+  return resolved;
+}
+
+/**
+ * Apple Music-Inspired Clean Artist & Channel Profile Screen:
+ * - Simple, crystal-clear background strictly honoring Light Mode & Dark Mode (zero visual clash).
+ * - Instant 0ms open via in-memory artist cache + immediate route avatar paint + AbortController on exit.
+ * - Structured Light/Dark shimmer skeleton for Hero, Top Songs, Essential Albums, and Albums on slow internet.
+ * - Lightweight GPU footprint (zero blurRadius={92} / zero SVG backdrop overdraw).
+ */
 export const ArtistDetailsScreen = ({ route, navigation }: any) => {
-  const { artistName, artist, artistId } = route.params || {};
-  const { width, height, isLandscape, safeInsets: insets } = useDynamicOrientationMotion();
-  const { theme, isDark } = useTheme();
+  const { artistName, artist, artistId, artistAvatar } = route.params || {};
+  const { width, isLandscape, safeInsets: insets } = useDynamicOrientationMotion();
+  const { isDark } = useTheme();
+  const isOnline = useNetworkStore((s) => s.isOnline);
   const language = useLanguageStore((s) => s.language);
   const isAr = language === 'ar';
   const rowDirection = isAr ? 'row-reverse' : 'row';
@@ -73,10 +103,12 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
   const writingDirection = isAr ? 'rtl' : 'ltr';
   const miniPlayerBottomGap = useMiniPlayerBottomGap();
   const { onScroll: onDockScroll } = useDockScrollTracker();
-  const heroHeight = isLandscape ? Math.min(260, Math.round(height * 0.64)) : 430;
-  const blueSkyAccent = isDark ? '#38BDF8' : '#0EA5E9';
 
-  // Audio store
+  const resolvedName: string = artistName || artist?.name || artist?.title || (isAr ? 'فنان' : 'Artist');
+  const preferredChannelId: string | undefined = artist?.channelId || artistId || undefined;
+  const initialParamAvatar: string = artist?.avatar || artistAvatar || '';
+
+  // Audio store selectors
   const currentTrack = useAudioStore((s) => s.currentTrack);
   const isPlaying = useAudioStore((s) => s.isPlaying);
   const playTrack = useAudioStore((s) => s.playTrack);
@@ -88,20 +120,66 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
   const likedTrackIds = useAudioStore((s) => s.likedTrackIds);
   const toggleLike = useAudioStore((s) => s.toggleLike);
 
-  const [data, setData] = useState<ArtistFullProfile | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Instant 0ms cache seed when revisiting an artist
+  const [data, setData] = useState<ArtistFullProfile | null>(() =>
+    getCachedArtistProfileSync(resolvedName, preferredChannelId)
+  );
+  const [loading, setLoading] = useState<boolean>(() => !getCachedArtistProfileSync(resolvedName, preferredChannelId));
   const [refreshing, setRefreshing] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
-  // Sub-views (Top Songs full list, Albums grid, Info sheet)
+  // Sub-views
   const [topSongsModalVisible, setTopSongsModalVisible] = useState(false);
   const [albumsModalVisible, setAlbumsModalVisible] = useState(false);
   const [infoModalVisible, setInfoModalVisible] = useState(false);
   const [loadingMoreTracks, setLoadingMoreTracks] = useState(false);
   const moreTracksPageRef = useRef(0);
-
+  const abortRef = useRef<AbortController | null>(null);
   const scrollY = useRef(new Animated.Value(0)).current;
-  const resolvedName = artistName || artist?.name || artist?.title || 'Artist';
-  const preferredChannelId: string | undefined = artist?.channelId || artistId || undefined;
+
+  const ui = useMemo(
+    () =>
+      isDark
+        ? {
+            bg: '#0A0B0F',
+            topWash: ['#151924', '#0D1017', '#0A0B0F'] as [string, string, string],
+            surface: '#141720',
+            surfaceElevated: '#1A1E2A',
+            border: 'rgba(255, 255, 255, 0.10)',
+            hairline: 'rgba(255, 255, 255, 0.09)',
+            textPrimary: '#FFFFFF',
+            textSecondary: 'rgba(255, 255, 255, 0.68)',
+            textMuted: 'rgba(255, 255, 255, 0.46)',
+            accent: '#38BDF8',
+            accentSoft: 'rgba(56, 189, 248, 0.16)',
+            playBtnBg: '#FFFFFF',
+            playBtnFg: '#0A0B0F',
+            pillBg: 'rgba(255, 255, 255, 0.09)',
+            pillBorder: 'rgba(255, 255, 255, 0.14)',
+            stickyHeaderBg: 'rgba(10, 11, 15, 0.94)',
+            badgeBg: 'rgba(255, 255, 255, 0.10)',
+          }
+        : {
+            bg: '#FFFFFF',
+            topWash: ['#EEF2F9', '#F7F9FC', '#FFFFFF'] as [string, string, string],
+            surface: '#F4F6FA',
+            surfaceElevated: '#FFFFFF',
+            border: 'rgba(15, 23, 42, 0.08)',
+            hairline: 'rgba(15, 23, 42, 0.08)',
+            textPrimary: '#0F172A',
+            textSecondary: 'rgba(15, 23, 42, 0.66)',
+            textMuted: 'rgba(15, 23, 42, 0.46)',
+            accent: '#0EA5E9',
+            accentSoft: 'rgba(14, 165, 233, 0.12)',
+            playBtnBg: '#0F172A',
+            playBtnFg: '#FFFFFF',
+            pillBg: 'rgba(15, 23, 42, 0.06)',
+            pillBorder: 'rgba(15, 23, 42, 0.09)',
+            stickyHeaderBg: 'rgba(255, 255, 255, 0.94)',
+            badgeBg: 'rgba(15, 23, 42, 0.06)',
+          },
+    [isDark]
+  );
 
   const isFollowing = useMemo(() => {
     const targetName = data?.name || resolvedName;
@@ -110,17 +188,52 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
 
   const loadArtistProfile = useCallback(
     async (isPullRefresh = false) => {
+      if (abortRef.current) {
+        abortRef.current.abort();
+      }
+      const controller = new AbortController();
+      abortRef.current = controller;
       moreTracksPageRef.current = 0;
+      setLoadFailed(false);
+
+      const cached = !isPullRefresh
+        ? getCachedArtistProfileSync(resolvedName, preferredChannelId)
+        : null;
+      if (cached) {
+        setData(cached);
+        setLoading(false);
+        return;
+      }
+
       if (isPullRefresh) setRefreshing(true);
       else setLoading(true);
-      try {
-        const profile = await fetchArtistFullProfile(resolvedName, preferredChannelId);
-        setData(profile);
-      } catch (err) {
-        console.warn('[ArtistDetailsScreen] Fetch error:', err);
-      } finally {
+
+      if (!useNetworkStore.getState().isOnline) {
+        setLoadFailed(true);
         setLoading(false);
         setRefreshing(false);
+        return;
+      }
+
+      try {
+        const profile = await fetchArtistFullProfile(resolvedName, preferredChannelId, {
+          forceRefresh: isPullRefresh,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        const hasAnyContent =
+          profile.topTracks.length > 0 || profile.albums.length > 0 || Boolean(profile.avatar);
+        setData(profile);
+        setLoadFailed(!hasAnyContent);
+      } catch {
+        if (!controller.signal.aborted) {
+          setLoadFailed(true);
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [resolvedName, preferredChannelId]
@@ -128,54 +241,24 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
 
   useEffect(() => {
     loadArtistProfile(false);
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
   }, [loadArtistProfile]);
 
-  const styles = useMemo(
-    () => createThemedStyles(theme, isDark, heroHeight, width),
-    [theme, isDark, heroHeight, width]
-  );
-
-  // Sticky top header opacity on scroll up
+  const avatarSize = isLandscape ? 124 : 164;
   const stickyHeaderOpacity = scrollY.interpolate({
-    inputRange: [heroHeight - 170, heroHeight - 95],
+    inputRange: [avatarSize + 40, avatarSize + 100],
     outputRange: [0, 1],
     extrapolate: 'clamp',
   });
 
-  // Smooth Apple-style elastic stretch on pull-down (scrollY < 0) + parallax slide on scroll up
-  const heroLayerTranslateY = scrollY.interpolate({
-    inputRange: [-240, 0, heroHeight],
-    outputRange: [120, 0, -heroHeight * 0.55],
-    extrapolate: 'clamp',
-  });
-
-  const heroLayerScale = scrollY.interpolate({
-    inputRange: [-240, 0, 120],
-    outputRange: [1 + 240 / Math.max(heroHeight, 1), 1, 1],
-    extrapolate: 'clamp',
-  });
-
-  const heroLayerOpacity = scrollY.interpolate({
-    inputRange: [0, heroHeight * 0.55, heroHeight * 0.92],
-    outputRange: [1, 0.72, 0.08],
-    extrapolate: 'clamp',
-  });
-
+  // Connection-friendly 512px avatar (loads fast even on weak cellular while sharp at 3x Retina 164pt)
   const heroPortraitUri = useMemo(() => {
-    const raw = data?.avatar || artist?.avatar || data?.banner || '';
-    const resolved = getUniversalArtistAvatar(raw, data?.name || resolvedName) || raw;
-    const hasPortraitCrop = /=w\d+-h\d+[^?&]*-p\b/.test(resolved);
-    if (resolved.includes('=s')) {
-      return resolved.replace(/=s\d+[^?&]*/, '=s1200-c-k-c0x00ffffff-no-rj');
-    }
-    if (resolved.includes('=w')) {
-      return resolved.replace(
-        /=w\d+-h\d+[^?&]*/,
-        hasPortraitCrop ? '=w1200-h1200-p-l90-rj' : '=w1200-h1200-l90-rj'
-      );
-    }
-    return resolved;
-  }, [data?.avatar, data?.banner, data?.name, artist?.avatar, resolvedName]);
+    const raw = data?.avatar || initialParamAvatar || data?.banner || '';
+    return buildFastAvatarUri(raw, data?.name || resolvedName, 512);
+  }, [data?.avatar, data?.banner, data?.name, initialParamAvatar, resolvedName]);
 
   const isArtistCatalogPlaying = useMemo(() => {
     if (!isPlaying || !currentTrack) return false;
@@ -184,16 +267,15 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
   }, [isPlaying, currentTrack, data?.name, resolvedName]);
 
   const handlePlayArtistCatalog = useCallback(() => {
+    const tracksToPlay: Track[] = data?.topTracks || [];
+    if (tracksToPlay.length === 0) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     if (isArtistCatalogPlaying) {
       togglePlay();
       return;
     }
-    const tracksToPlay: Track[] = data?.topTracks || [];
-    if (tracksToPlay.length > 0) {
-      playAlbumContext(tracksToPlay, 0, `${data?.name || resolvedName}`);
-      setPlayerModalVisible(true);
-    }
+    playAlbumContext(tracksToPlay, 0, `${data?.name || resolvedName}`);
+    setPlayerModalVisible(true);
   }, [
     isArtistCatalogPlaying,
     togglePlay,
@@ -221,7 +303,7 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
       await Share.share({
         message: isAr ? `استمع إلى ${name} على A7 Music` : `Listen to ${name} on A7 Music`,
       });
-    } catch { }
+    } catch {}
   }, [data?.name, resolvedName, isAr]);
 
   const handleShowMoreTracks = useCallback(async () => {
@@ -271,15 +353,13 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
   );
   const allAlbums = useMemo(() => data?.albums || [], [data?.albums]);
   const isOfficialArtist = data?.isOfficialArtist ?? artist?.isOfficialArtist ?? true;
-  const channelBadgeLabel = useMemo(() => {
-    if (artist?.accountKind === 'music_studio') {
-      return isAr ? 'ستوديو / إنتاج موسيقي' : 'Music Studio';
-    }
-    if (artist?.accountKind === 'verified_channel') {
-      return isAr ? 'قناة موثّقة' : 'Verified Channel';
-    }
+
+  const badgeLabel = useMemo(() => {
+    if (isOfficialArtist) return isAr ? 'فنان رسمي' : 'Official Artist';
+    if (artist?.accountKind === 'music_studio') return isAr ? 'ستوديو موسيقي' : 'Music Studio';
+    if (artist?.accountKind === 'verified_channel') return isAr ? 'قناة موثّقة' : 'Verified Channel';
     return isAr ? 'قناة يوتيوب' : 'YouTube Channel';
-  }, [artist?.accountKind, isAr]);
+  }, [isOfficialArtist, artist?.accountKind, isAr]);
 
   const renderTopSongRow = useCallback(
     (track: Track, index: number, showDivider: boolean = true) => {
@@ -305,33 +385,38 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
               }
             }}
           >
-            <Image
+            <CachedArtwork
               source={getUniversalStudioArtworkSource(
                 track.thumbnail || heroPortraitUri,
                 track.title,
                 track.artist || resolvedName,
-                track.videoId
+                track.videoId,
+                { targetSize: 200 }
               )}
+              uri={track.thumbnail || heroPortraitUri}
+              title={track.title}
+              artist={track.artist || resolvedName}
+              videoId={track.videoId}
+              recyclingKey={`artist-song-${track.videoId}`}
               style={styles.songCover}
-              contentFit="cover"
-              priority="high"
-              cachePolicy="memory-disk"
-              transition={140}
+              borderRadius={8}
+              isDark={isDark}
+              allowDownscaling={true}
+              fallbackIconSize={18}
             />
 
             <View style={styles.songInfo}>
               <Text
                 style={[
                   styles.songTitle,
-                  { textAlign, writingDirection },
-                  isCurrent && { color: blueSkyAccent },
+                  { color: isCurrent ? ui.accent : ui.textPrimary, textAlign, writingDirection },
                 ]}
                 numberOfLines={1}
               >
                 {track.title}
               </Text>
               <Text
-                style={[styles.songSubtitle, { textAlign, writingDirection }]}
+                style={[styles.songSubtitle, { color: ui.textSecondary, textAlign, writingDirection }]}
                 numberOfLines={1}
               >
                 {subParts.join(' · ')}
@@ -351,11 +436,22 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
               <Ionicons
                 name={isLiked ? 'heart' : 'ellipsis-horizontal'}
                 size={18}
-                color={isLiked ? blueSkyAccent : theme.textSecondary}
+                color={isLiked ? ui.accent : ui.textMuted}
               />
             </TouchableOpacity>
           </TouchableOpacity>
-          {showDivider && <View style={styles.songDivider} />}
+          {showDivider && (
+            <View
+              style={[
+                styles.songDivider,
+                {
+                  backgroundColor: ui.hairline,
+                  marginLeft: isAr ? 18 : 80,
+                  marginRight: isAr ? 80 : 18,
+                },
+              ]}
+            />
+          )}
         </View>
       );
     },
@@ -369,12 +465,12 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
       rowDirection,
       textAlign,
       writingDirection,
-      blueSkyAccent,
-      theme.textSecondary,
+      isDark,
+      isAr,
+      ui,
       setPlayerModalVisible,
       playTrack,
       toggleLike,
-      styles,
     ]
   );
 
@@ -382,71 +478,20 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
   const modalHorizEdge = isLandscape ? Math.max(insets.horizontalEdge, 20) : 16;
   const albumGridWidth =
     (width - modalHorizEdge * 2 - 14 * (albumGridCols - 1)) / albumGridCols;
-  const solidBgColor = isDark ? '#0B0D13' : '#F2F4F8';
-  const [artistPalette, setArtistPalette] = useState<ReactiveCoverPalette | null>(null);
-  const reactiveBaseBg = artistPalette?.baseBg || solidBgColor;
+  const topBarOffset = isLandscape ? Math.max(insets.top, 8) : insets.top + 8;
 
   return (
-    <View style={[styles.container, { backgroundColor: reactiveBaseBg }]}>
-      <StatusBar barStyle="light-content" />
+    <View style={[styles.container, { backgroundColor: ui.bg }]}>
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
 
-      {/* ── Ambient Apple Music Dominant-Color Reactive Backdrop ── */}
-      <AppleReactiveBackdrop
-        variant="artist"
-        imageUri={heroPortraitUri}
-        fallbackTrack={{
-          videoId: resolvedName,
-          title: resolvedName,
-          artist: resolvedName,
-          thumbnail: heroPortraitUri,
-          duration: 0,
-        }}
-        isDark={isDark}
-        onPaletteChange={setArtistPalette}
+      {/* ── Ultra-Clean Simple Theme-Adaptive Top Wash (Zero heavy blur / zero SVG) ── */}
+      <LinearGradient
+        colors={ui.topWash}
+        locations={[0, 0.36, 0.72]}
+        style={styles.topWashGradient}
+        pointerEvents="none"
       />
 
-      {/* ── Pinned Elastic Stretchy Hero Portrait Layer ── */}
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          styles.pinnedHeroWrapper,
-          {
-            opacity: heroLayerOpacity,
-            transform: [{ translateY: heroLayerTranslateY }, { scale: heroLayerScale }],
-          },
-        ]}
-      >
-        {loading && !heroPortraitUri ? (
-          <SkeletonItem style={StyleSheet.absoluteFill} />
-        ) : heroPortraitUri ? (
-          <Image
-            source={{ uri: heroPortraitUri }}
-            style={{ width: '100%', height: '100%' }}
-            contentFit="cover"
-            priority="high"
-            cachePolicy="memory-disk"
-            transition={220}
-          />
-        ) : (
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: '#1E2430' }]} />
-        )}
-
-        <LinearGradient
-          colors={[
-            'rgba(0,0,0,0.20)',
-            'rgba(0,0,0,0.02)',
-            'transparent',
-            isDark ? 'rgba(11, 13, 19, 0.20)' : 'rgba(14, 18, 28, 0.16)',
-            isDark ? 'rgba(11, 13, 19, 0.56)' : 'rgba(18, 24, 38, 0.34)',
-            isDark ? 'rgba(11, 13, 19, 0.90)' : reactiveBaseBg,
-            reactiveBaseBg,
-          ]}
-          locations={[0, 0.14, 0.4, 0.56, 0.72, 0.89, 1]}
-          style={StyleSheet.absoluteFill}
-        />
-      </Animated.View>
-
-      {/* ── Scrollable Foreground Content with GPU Rotation Motion & Pull-to-Refresh ── */}
       <RotationMotionContainer>
         <Animated.ScrollView
           showsVerticalScrollIndicator={false}
@@ -455,198 +500,309 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
             <RefreshControl
               refreshing={refreshing}
               onRefresh={() => loadArtistProfile(true)}
-              tintColor="#FFFFFF"
-              progressViewOffset={insets.top + 48}
+              tintColor={ui.textPrimary}
+              progressViewOffset={topBarOffset + 46}
             />
           }
           onScroll={Animated.event(
             [{ nativeEvent: { contentOffset: { y: scrollY } } }],
             { useNativeDriver: true, listener: onDockScroll }
           )}
-          contentContainerStyle={{ paddingBottom: miniPlayerBottomGap + 28 }}
+          contentContainerStyle={{
+            paddingTop: topBarOffset + 54,
+            paddingBottom: miniPlayerBottomGap + 32,
+            paddingHorizontal: isLandscape ? Math.max(insets.horizontalEdge - 16, 0) : 0,
+          }}
         >
-          {/* Transparent Spacer letting Pinned Portrait shine cleanly */}
-          <View style={{ height: Math.max(80, heroHeight - 135) }} pointerEvents="none" />
-
-          {/* Soft Feather Behind Name & Action Controls into Reactive Body Backdrop */}
-          <LinearGradient
-            colors={[
-              'transparent',
-              isDark ? 'rgba(10, 12, 18, 0.54)' : 'rgba(15, 20, 32, 0.28)',
-              reactiveBaseBg,
-            ]}
-            locations={[0, 0.48, 1]}
-            style={styles.heroOverlayContent}
-          >
-            <View style={styles.artistNameRow}>
-              <Text
-                style={styles.heroArtistName}
-                numberOfLines={2}
-                adjustsFontSizeToFit
-                minimumFontScale={0.72}
-              >
-                {data?.name || resolvedName}
-              </Text>
-              {isOfficialArtist && (
-                <Ionicons
-                  name="musical-note"
-                  size={18}
-                  color="#FFFFFF"
-                  style={{ marginLeft: 6, opacity: 0.92 }}
+          {/* ── Apple Music Clean Profile Hero Stage ── */}
+          <View style={styles.profileHero}>
+            <View
+              style={[
+                styles.avatarFrame,
+                {
+                  width: avatarSize,
+                  height: avatarSize,
+                  borderRadius: avatarSize / 2,
+                  backgroundColor: ui.surface,
+                  borderColor: ui.border,
+                },
+              ]}
+            >
+              {loading && !heroPortraitUri ? (
+                <SkeletonBlock
+                  isDark={isDark}
+                  style={{ width: avatarSize, height: avatarSize, borderRadius: avatarSize / 2 }}
                 />
+              ) : heroPortraitUri ? (
+                <Image
+                  source={{ uri: heroPortraitUri }}
+                  style={{ width: avatarSize, height: avatarSize, borderRadius: avatarSize / 2 }}
+                  contentFit="cover"
+                  priority="high"
+                  allowDownscaling={true}
+                  cachePolicy="memory-disk"
+                  transition={160}
+                />
+              ) : (
+                <View style={styles.avatarFallbackIcon}>
+                  <Ionicons name="person" size={Math.round(avatarSize * 0.38)} color={ui.textMuted} />
+                </View>
               )}
             </View>
 
-            {!loading && !isOfficialArtist && (
-              <View style={styles.normalChannelBadge}>
-                <Text style={styles.normalChannelBadgeText}>{channelBadgeLabel}</Text>
+            <View style={styles.nameCluster}>
+              <View style={[styles.artistNameRow, { flexDirection: rowDirection }]}>
+                <Text
+                  style={[styles.heroArtistName, { color: ui.textPrimary, writingDirection }]}
+                  numberOfLines={2}
+                >
+                  {data?.name || resolvedName}
+                </Text>
+                {isOfficialArtist && (
+                  <Ionicons
+                    name="checkmark-circle"
+                    size={20}
+                    color={ui.accent}
+                    style={{ marginHorizontal: 6 }}
+                  />
+                )}
               </View>
-            )}
 
-            {/* ( i )   ( ▶ )   ( ☆ ) */}
-            <View style={styles.heroActionsRow}>
+              <View style={[styles.badgeRow, { flexDirection: rowDirection }]}>
+                <View style={[styles.identityBadge, { backgroundColor: ui.badgeBg }]}>
+                  <Text style={[styles.identityBadgeText, { color: ui.textSecondary }]}>
+                    {badgeLabel}
+                  </Text>
+                </View>
+                {Boolean(data?.subCount && data.subCount !== 'Official Artist Channel') && (
+                  <Text style={[styles.subCountText, { color: ui.textMuted }]} numberOfLines={1}>
+                    {data?.subCount}
+                  </Text>
+                )}
+              </View>
+            </View>
+
+            {/* ── Clean Apple Music Action Pill Row: [ Play ] [ ☆ Follow ] [ i ] ── */}
+            <View style={[styles.heroActionsRow, { flexDirection: rowDirection }]}>
+              <TouchableOpacity
+                activeOpacity={0.85}
+                disabled={loading && previewTopSongs.length === 0}
+                onPress={handlePlayArtistCatalog}
+                style={[
+                  styles.playPrimaryPill,
+                  {
+                    backgroundColor: ui.playBtnBg,
+                    opacity: loading && previewTopSongs.length === 0 ? 0.45 : 1,
+                    flexDirection: rowDirection,
+                  },
+                ]}
+              >
+                <Ionicons
+                  name={isArtistCatalogPlaying ? 'pause' : 'play'}
+                  size={18}
+                  color={ui.playBtnFg}
+                />
+                <Text style={[styles.playPrimaryText, { color: ui.playBtnFg }]}>
+                  {isArtistCatalogPlaying
+                    ? isAr
+                      ? 'إيقاف'
+                      : 'Pause'
+                    : isAr
+                      ? 'تشغيل'
+                      : 'Play'}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                activeOpacity={0.8}
+                onPress={handleToggleFollow}
+                style={[
+                  styles.actionSecondaryPill,
+                  {
+                    backgroundColor: isFollowing ? ui.accentSoft : ui.pillBg,
+                    borderColor: isFollowing ? ui.accent : ui.pillBorder,
+                    flexDirection: rowDirection,
+                  },
+                ]}
+              >
+                <Ionicons
+                  name={isFollowing ? 'star' : 'star-outline'}
+                  size={17}
+                  color={isFollowing ? ui.accent : ui.textPrimary}
+                />
+                <Text
+                  style={[
+                    styles.actionSecondaryText,
+                    { color: isFollowing ? ui.accent : ui.textPrimary },
+                  ]}
+                >
+                  {isFollowing ? (isAr ? 'متابَع' : 'Following') : isAr ? 'متابعة' : 'Follow'}
+                </Text>
+              </TouchableOpacity>
+
               <TouchableOpacity
                 activeOpacity={0.8}
                 onPress={() => {
                   Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                   setInfoModalVisible(true);
                 }}
+                style={[
+                  styles.actionIconCircle,
+                  { backgroundColor: ui.pillBg, borderColor: ui.pillBorder },
+                ]}
               >
-                <LiquidGlassSurface
-                  glassStyle="regular"
-                  isDark={true}
-                  isInteractive
-                  borderRadius={24}
-                  style={styles.heroSecondaryCircle}
-                >
-                  <Ionicons name="information" size={22} color="#FFFFFF" />
-                </LiquidGlassSurface>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                activeOpacity={0.88}
-                onPress={handlePlayArtistCatalog}
-                style={styles.heroPlayCircle}
-              >
-                <Ionicons
-                  name={isArtistCatalogPlaying ? 'pause' : 'play'}
-                  size={28}
-                  color="#111111"
-                  style={{ marginLeft: isArtistCatalogPlaying ? 0 : 3 }}
-                />
-              </TouchableOpacity>
-
-              <TouchableOpacity activeOpacity={0.8} onPress={handleToggleFollow}>
-                <LiquidGlassSurface
-                  glassStyle="regular"
-                  isDark={true}
-                  isInteractive
-                  borderRadius={24}
-                  tintColor={isFollowing ? 'rgba(56, 189, 248, 0.35)' : undefined}
-                  style={styles.heroSecondaryCircle}
-                >
-                  <Ionicons
-                    name={isFollowing ? 'star' : 'star-outline'}
-                    size={21}
-                    color={isFollowing ? '#38BDF8' : '#FFFFFF'}
-                  />
-                </LiquidGlassSurface>
+                <Ionicons name="information" size={19} color={ui.textPrimary} />
               </TouchableOpacity>
             </View>
-          </LinearGradient>
+          </View>
 
-          {/* Continuous Body Surface melting seamlessly into AppleReactiveBackdrop */}
-          <View
-            style={[
-              styles.bodySurface,
-              {
-                backgroundColor: 'transparent',
-                paddingHorizontal: isLandscape ? Math.max(insets.horizontalEdge - 16, 0) : 0,
-              },
-            ]}
-          >
-            <LinearGradient
-              colors={[reactiveBaseBg, 'transparent']}
-              locations={[0, 1]}
-              style={{
-                position: 'absolute',
-                top: 0,
-                left: 0,
-                right: 0,
-                height: 110,
-              }}
-              pointerEvents="none"
-            />
-            {/* Top Songs > Section */}
-            <View style={styles.sectionBlock}>
-              <TouchableOpacity
-                style={[styles.sectionHeaderBtn, { flexDirection: rowDirection }]}
-                activeOpacity={0.75}
-                onPress={() => {
-                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  setTopSongsModalVisible(true);
-                }}
-              >
-                <Text style={[styles.sectionTitle, { writingDirection }]}>
-                  {isAr ? 'أشهر الأغاني' : 'Top Songs'}
-                </Text>
-                <Ionicons
-                  name={isAr ? 'chevron-back' : 'chevron-forward'}
-                  size={20}
-                  color={theme.textSecondary}
-                  style={{ marginTop: 2 }}
-                />
-              </TouchableOpacity>
-
-              {loading ? (
-                <View style={{ paddingHorizontal: 18, gap: 12 }}>
+          {/* ── Structured Loading Skeleton (Shown cleanly on slow/initial network load) ── */}
+          {loading && !data ? (
+            <View style={styles.skeletonWrapper}>
+              {/* Top Songs Skeleton */}
+              <View style={styles.sectionBlock}>
+                <View style={[styles.sectionHeaderBtn, { flexDirection: rowDirection }]}>
+                  <SkeletonBlock isDark={isDark} style={{ width: 132, height: 22, borderRadius: 6 }} />
+                </View>
+                <View style={{ paddingHorizontal: 18, gap: 14 }}>
                   {[1, 2, 3, 4, 5].map((k) => (
-                    <View key={k} style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                      <SkeletonItem style={{ width: 50, height: 50, borderRadius: 8 }} />
-                      <View style={{ flex: 1, gap: 6 }}>
-                        <SkeletonItem style={{ width: '68%', height: 15, borderRadius: 4 }} />
-                        <SkeletonItem style={{ width: '42%', height: 12, borderRadius: 4 }} />
+                    <View
+                      key={`sk-song-${k}`}
+                      style={{ flexDirection: rowDirection, alignItems: 'center', gap: 12 }}
+                    >
+                      <SkeletonBlock isDark={isDark} style={{ width: 50, height: 50, borderRadius: 8 }} />
+                      <View style={{ flex: 1, gap: 7, alignItems: isAr ? 'flex-end' : 'flex-start' }}>
+                        <SkeletonBlock isDark={isDark} style={{ width: '66%', height: 15, borderRadius: 4 }} />
+                        <SkeletonBlock isDark={isDark} style={{ width: '40%', height: 12, borderRadius: 4 }} />
                       </View>
                     </View>
                   ))}
                 </View>
-              ) : (
-                <View>
-                  {previewTopSongs.map((t, idx) =>
-                    renderTopSongRow(t, idx, idx < previewTopSongs.length - 1)
-                  )}
-                </View>
-              )}
-            </View>
+              </View>
 
-            {/* Essential Albums Carousel */}
-            {(loading || essentialAlbums.length > 0) && (
+              {/* Essential Albums Skeleton */}
               <View style={styles.sectionBlock}>
                 <View style={[styles.sectionHeaderBtn, { flexDirection: rowDirection }]}>
-                  <Text style={[styles.sectionTitle, { writingDirection }]}>
-                    {isAr ? 'الألبومات الأساسية' : 'Essential Albums'}
-                  </Text>
+                  <SkeletonBlock isDark={isDark} style={{ width: 158, height: 22, borderRadius: 6 }} />
                 </View>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.carouselContent}
+                >
+                  {[1, 2].map((k) => (
+                    <View key={`sk-ess-${k}`} style={{ width: 168 }}>
+                      <SkeletonBlock
+                        isDark={isDark}
+                        style={{ width: 168, height: 168, borderRadius: 14, marginBottom: 8 }}
+                      />
+                      <SkeletonBlock
+                        isDark={isDark}
+                        style={{ width: '74%', height: 14, borderRadius: 4, marginBottom: 5 }}
+                      />
+                      <SkeletonBlock isDark={isDark} style={{ width: '38%', height: 12, borderRadius: 4 }} />
+                    </View>
+                  ))}
+                </ScrollView>
+              </View>
 
-                {loading ? (
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.carouselContent}
+              {/* Albums Skeleton */}
+              <View style={styles.sectionBlock}>
+                <View style={[styles.sectionHeaderBtn, { flexDirection: rowDirection }]}>
+                  <SkeletonBlock isDark={isDark} style={{ width: 108, height: 22, borderRadius: 6 }} />
+                </View>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.carouselContent}
+                >
+                  {[1, 2, 3].map((k) => (
+                    <View key={`sk-alb-${k}`} style={{ width: 150 }}>
+                      <SkeletonBlock
+                        isDark={isDark}
+                        style={{ width: 150, height: 150, borderRadius: 14, marginBottom: 8 }}
+                      />
+                      <SkeletonBlock
+                        isDark={isDark}
+                        style={{ width: '70%', height: 14, borderRadius: 4, marginBottom: 5 }}
+                      />
+                      <SkeletonBlock isDark={isDark} style={{ width: '36%', height: 12, borderRadius: 4 }} />
+                    </View>
+                  ))}
+                </ScrollView>
+              </View>
+            </View>
+          ) : loadFailed && previewTopSongs.length === 0 && allAlbums.length === 0 ? (
+            /* ── Clean Offline / Slow-Connection Retry State ── */
+            <View style={[styles.errorCard, { backgroundColor: ui.surface, borderColor: ui.border }]}>
+              <Ionicons
+                name={isOnline ? 'cloud-offline-outline' : 'wifi-outline'}
+                size={34}
+                color={ui.textMuted}
+              />
+              <Text style={[styles.errorTitle, { color: ui.textPrimary, writingDirection }]}>
+                {isOnline
+                  ? isAr
+                    ? 'تعذر تحميل ملف الفنان حالياً'
+                    : 'Could not load artist profile'
+                  : isAr
+                    ? 'لا يوجد اتصال بالإنترنت'
+                    : 'You are offline'}
+              </Text>
+              <Text style={[styles.errorSub, { color: ui.textSecondary, writingDirection }]}>
+                {isAr
+                  ? 'تحقق من الشبكة واضغط لإعادة المحاولة بسرعة.'
+                  : 'Check your connection and tap to retry.'}
+              </Text>
+              <TouchableOpacity
+                activeOpacity={0.82}
+                onPress={() => loadArtistProfile(true)}
+                style={[styles.retryBtn, { backgroundColor: ui.accent }]}
+              >
+                <Text style={styles.retryBtnText}>{isAr ? 'إعادة المحاولة' : 'Try Again'}</Text>
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <View style={styles.bodySurface}>
+              {/* ── Section 1: Top Songs > ── */}
+              {previewTopSongs.length > 0 && (
+                <View style={styles.sectionBlock}>
+                  <TouchableOpacity
+                    style={[styles.sectionHeaderBtn, { flexDirection: rowDirection }]}
+                    activeOpacity={0.75}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setTopSongsModalVisible(true);
+                    }}
                   >
-                    {[1, 2].map((k) => (
-                      <View key={k} style={{ width: 174 }}>
-                        <SkeletonItem
-                          style={{ width: 174, height: 174, borderRadius: 14, marginBottom: 8 }}
-                        />
-                        <SkeletonItem
-                          style={{ width: '75%', height: 14, borderRadius: 4, marginBottom: 4 }}
-                        />
-                        <SkeletonItem style={{ width: '40%', height: 12, borderRadius: 4 }} />
-                      </View>
-                    ))}
-                  </ScrollView>
-                ) : (
+                    <Text style={[styles.sectionTitle, { color: ui.textPrimary, writingDirection }]}>
+                      {isAr ? 'أشهر الأغاني' : 'Top Songs'}
+                    </Text>
+                    <Ionicons
+                      name={isAr ? 'chevron-back' : 'chevron-forward'}
+                      size={19}
+                      color={ui.textMuted}
+                      style={{ marginTop: 2 }}
+                    />
+                  </TouchableOpacity>
+
+                  <View>
+                    {previewTopSongs.map((t, idx) =>
+                      renderTopSongRow(t, idx, idx < previewTopSongs.length - 1)
+                    )}
+                  </View>
+                </View>
+              )}
+
+              {/* ── Section 2: Essential Albums ── */}
+              {essentialAlbums.length > 0 && (
+                <View style={styles.sectionBlock}>
+                  <View style={[styles.sectionHeaderBtn, { flexDirection: rowDirection }]}>
+                    <Text style={[styles.sectionTitle, { color: ui.textPrimary, writingDirection }]}>
+                      {isAr ? 'الألبومات الأساسية' : 'Essential Albums'}
+                    </Text>
+                  </View>
+
                   <ScrollView
                     horizontal
                     showsHorizontalScrollIndicator={false}
@@ -659,25 +815,39 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
                         activeOpacity={0.85}
                         onPress={() => openAlbumDetails(alb)}
                       >
-                        <Image
+                        <CachedArtwork
                           source={getUniversalStudioArtworkSource(
                             alb.cover || heroPortraitUri,
                             alb.title,
-                            data?.name || resolvedName
+                            data?.name || resolvedName,
+                            undefined,
+                            { targetSize: 360 }
                           )}
+                          uri={alb.cover || heroPortraitUri}
+                          title={alb.title}
+                          artist={data?.name || resolvedName}
+                          mediaType="album"
+                          recyclingKey={`artist-ess-${alb.id || idx}`}
                           style={styles.essentialCover}
-                          contentFit="cover"
-                          cachePolicy="memory-disk"
-                          transition={150}
+                          borderRadius={14}
+                          isDark={isDark}
+                          allowDownscaling={true}
+                          fallbackIcon="albums-outline"
                         />
                         <Text
-                          style={[styles.carouselTitle, { textAlign, writingDirection }]}
+                          style={[
+                            styles.carouselTitle,
+                            { color: ui.textPrimary, textAlign, writingDirection },
+                          ]}
                           numberOfLines={1}
                         >
                           {alb.title}
                         </Text>
                         <Text
-                          style={[styles.carouselYear, { textAlign, writingDirection }]}
+                          style={[
+                            styles.carouselYear,
+                            { color: ui.textSecondary, textAlign, writingDirection },
+                          ]}
                           numberOfLines={1}
                         >
                           {alb.year}
@@ -685,51 +855,31 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
                       </TouchableOpacity>
                     ))}
                   </ScrollView>
-                )}
-              </View>
-            )}
+                </View>
+              )}
 
-            {/* Albums > Carousel */}
-            {(loading || allAlbums.length > 0) && (
-              <View style={styles.sectionBlock}>
-                <TouchableOpacity
-                  style={[styles.sectionHeaderBtn, { flexDirection: rowDirection }]}
-                  activeOpacity={0.75}
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    setAlbumsModalVisible(true);
-                  }}
-                >
-                  <Text style={[styles.sectionTitle, { writingDirection }]}>
-                    {isAr ? 'الألبومات' : 'Albums'}
-                  </Text>
-                  <Ionicons
-                    name={isAr ? 'chevron-back' : 'chevron-forward'}
-                    size={20}
-                    color={theme.textSecondary}
-                    style={{ marginTop: 2 }}
-                  />
-                </TouchableOpacity>
-
-                {loading ? (
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.carouselContent}
+              {/* ── Section 3: Albums > ── */}
+              {allAlbums.length > 0 && (
+                <View style={styles.sectionBlock}>
+                  <TouchableOpacity
+                    style={[styles.sectionHeaderBtn, { flexDirection: rowDirection }]}
+                    activeOpacity={0.75}
+                    onPress={() => {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setAlbumsModalVisible(true);
+                    }}
                   >
-                    {[1, 2, 3].map((k) => (
-                      <View key={k} style={{ width: 158 }}>
-                        <SkeletonItem
-                          style={{ width: 158, height: 158, borderRadius: 14, marginBottom: 8 }}
-                        />
-                        <SkeletonItem
-                          style={{ width: '75%', height: 14, borderRadius: 4, marginBottom: 4 }}
-                        />
-                        <SkeletonItem style={{ width: '40%', height: 12, borderRadius: 4 }} />
-                      </View>
-                    ))}
-                  </ScrollView>
-                ) : (
+                    <Text style={[styles.sectionTitle, { color: ui.textPrimary, writingDirection }]}>
+                      {isAr ? 'الألبومات' : 'Albums'}
+                    </Text>
+                    <Ionicons
+                      name={isAr ? 'chevron-back' : 'chevron-forward'}
+                      size={19}
+                      color={ui.textMuted}
+                      style={{ marginTop: 2 }}
+                    />
+                  </TouchableOpacity>
+
                   <ScrollView
                     horizontal
                     showsHorizontalScrollIndicator={false}
@@ -742,25 +892,39 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
                         activeOpacity={0.85}
                         onPress={() => openAlbumDetails(alb)}
                       >
-                        <Image
+                        <CachedArtwork
                           source={getUniversalStudioArtworkSource(
                             alb.cover || heroPortraitUri,
                             alb.title,
-                            data?.name || resolvedName
+                            data?.name || resolvedName,
+                            undefined,
+                            { targetSize: 320 }
                           )}
+                          uri={alb.cover || heroPortraitUri}
+                          title={alb.title}
+                          artist={data?.name || resolvedName}
+                          mediaType="album"
+                          recyclingKey={`artist-alb-${alb.id || idx}`}
                           style={styles.albumCarouselCover}
-                          contentFit="cover"
-                          cachePolicy="memory-disk"
-                          transition={150}
+                          borderRadius={14}
+                          isDark={isDark}
+                          allowDownscaling={true}
+                          fallbackIcon="albums-outline"
                         />
                         <Text
-                          style={[styles.carouselTitle, { textAlign, writingDirection }]}
+                          style={[
+                            styles.carouselTitle,
+                            { color: ui.textPrimary, textAlign, writingDirection },
+                          ]}
                           numberOfLines={1}
                         >
                           {alb.title}
                         </Text>
                         <Text
-                          style={[styles.carouselYear, { textAlign, writingDirection }]}
+                          style={[
+                            styles.carouselYear,
+                            { color: ui.textSecondary, textAlign, writingDirection },
+                          ]}
                           numberOfLines={1}
                         >
                           {alb.year}
@@ -768,14 +932,14 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
                       </TouchableOpacity>
                     ))}
                   </ScrollView>
-                )}
-              </View>
-            )}
-          </View>
+                </View>
+              )}
+            </View>
+          )}
         </Animated.ScrollView>
       </RotationMotionContainer>
 
-      {/* ── Sticky Frosted Header on Scroll Up ── */}
+      {/* ── Clean Sticky Header on Scroll Up (Zero BlurView overdraw) ── */}
       <Animated.View
         pointerEvents="none"
         style={[
@@ -784,58 +948,69 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
             paddingTop: insets.top,
             height: insets.top + 52,
             opacity: stickyHeaderOpacity,
+            backgroundColor: ui.stickyHeaderBg,
+            borderBottomColor: ui.hairline,
           },
         ]}
       >
-        <BlurView intensity={78} tint={isDark ? 'dark' : 'light'} style={StyleSheet.absoluteFill} />
-        <Text style={styles.stickyHeaderTitle} numberOfLines={1}>
+        <Text
+          style={[
+            styles.stickyHeaderTitle,
+            { color: ui.textPrimary, maxWidth: Math.max(160, width - 170) },
+          ]}
+          numberOfLines={1}
+        >
           {data?.name || resolvedName}
         </Text>
       </Animated.View>
 
-      {/* ── Floating Top Liquid Glass Controls (< | Share & ...) ── */}
+      {/* ── Clean Adaptive Floating Top Navigation Bar ── */}
       <View
         style={[
           styles.floatingTopBar,
           {
-            top: isLandscape ? Math.max(insets.top, 8) : insets.top + 8,
+            top: topBarOffset,
             left: isLandscape ? Math.max(insets.horizontalEdge, 18) : 16,
             right: isLandscape ? Math.max(insets.horizontalEdge, 18) : 16,
+            flexDirection: rowDirection,
           },
         ]}
         pointerEvents="box-none"
       >
         <TouchableOpacity
-          activeOpacity={0.8}
+          activeOpacity={0.78}
           onPress={() => {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
             navigation.goBack();
           }}
+          style={[
+            styles.navCircleBtn,
+            { backgroundColor: ui.pillBg, borderColor: ui.pillBorder },
+          ]}
         >
-          <LiquidGlassSurface
-            glassStyle="regular"
-            isDark={true}
-            isInteractive
-            borderRadius={20}
-            style={styles.glassCircleNav}
-          >
-            <Ionicons name="chevron-back" size={22} color="#FFFFFF" />
-          </LiquidGlassSurface>
+          <Ionicons
+            name={isAr ? 'chevron-forward' : 'chevron-back'}
+            size={21}
+            color={ui.textPrimary}
+          />
         </TouchableOpacity>
 
-        <LiquidGlassSurface
-          glassStyle="regular"
-          isDark={true}
-          isInteractive
-          borderRadius={22}
-          style={styles.glassRightPill}
+        <View
+          style={[
+            styles.navRightPill,
+            {
+              backgroundColor: ui.pillBg,
+              borderColor: ui.pillBorder,
+              flexDirection: rowDirection,
+            },
+          ]}
         >
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={handleShareArtist}
-            style={styles.glassPillIconBtn}
+            style={styles.navPillIconBtn}
           >
-            <Ionicons name="share-outline" size={20} color="#FFFFFF" />
+            <Ionicons name="share-outline" size={19} color={ui.textPrimary} />
           </TouchableOpacity>
           <TouchableOpacity
             activeOpacity={0.75}
@@ -843,14 +1018,14 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
               setInfoModalVisible(true);
             }}
-            style={styles.glassPillIconBtn}
+            style={styles.navPillIconBtn}
           >
-            <Ionicons name="ellipsis-horizontal" size={20} color="#FFFFFF" />
+            <Ionicons name="ellipsis-horizontal" size={19} color={ui.textPrimary} />
           </TouchableOpacity>
-        </LiquidGlassSurface>
+        </View>
       </View>
 
-      {/* ── MODAL 1: Full Top Songs List with Show More Pagination ── */}
+      {/* ── MODAL 1: Full Top Songs List with Pagination ── */}
       <Modal
         visible={topSongsModalVisible}
         animationType="slide"
@@ -862,33 +1037,45 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
           style={[
             styles.modalContainer,
             {
-              backgroundColor: solidBgColor,
+              backgroundColor: ui.bg,
               paddingTop: Math.max(insets.top, 16),
               paddingHorizontal: isLandscape ? Math.max(insets.horizontalEdge - 16, 0) : 0,
             },
           ]}
         >
-          <View style={styles.modalHeader}>
-            <TouchableOpacity activeOpacity={0.75} onPress={() => setTopSongsModalVisible(false)}>
-              <LiquidGlassSurface
-                glassStyle="regular"
-                isDark={isDark}
-                isInteractive
-                borderRadius={20}
-                style={styles.modalBackCircle}
-              >
-                <Ionicons name="chevron-back" size={22} color={theme.textPrimary} />
-              </LiquidGlassSurface>
+          <View
+            style={[
+              styles.modalHeader,
+              { borderBottomColor: ui.hairline, flexDirection: rowDirection },
+            ]}
+          >
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={() => setTopSongsModalVisible(false)}
+              style={[
+                styles.navCircleBtn,
+                { backgroundColor: ui.pillBg, borderColor: ui.pillBorder },
+              ]}
+            >
+              <Ionicons
+                name={isAr ? 'chevron-forward' : 'chevron-back'}
+                size={21}
+                color={ui.textPrimary}
+              />
             </TouchableOpacity>
-            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
+            <Text style={[styles.modalTitle, { color: ui.textPrimary }]}>
               {isAr ? 'أشهر الأغاني' : 'Top Songs'}
             </Text>
-            <View style={{ width: 40 }} />
+            <View style={{ width: 38 }} />
           </View>
 
           <FlatList
             data={data?.topTracks || []}
             keyExtractor={(item, idx) => `modal-song-${item.videoId || idx}-${idx}`}
+            initialNumToRender={12}
+            maxToRenderPerBatch={8}
+            windowSize={5}
+            removeClippedSubviews={true}
             renderItem={({ item, index }) =>
               renderTopSongRow(item, index, index < (data?.topTracks?.length || 0) - 1)
             }
@@ -899,22 +1086,18 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
                   activeOpacity={0.8}
                   disabled={loadingMoreTracks}
                   onPress={handleShowMoreTracks}
+                  style={[
+                    styles.showMorePill,
+                    { backgroundColor: ui.pillBg, borderColor: ui.pillBorder },
+                  ]}
                 >
-                  <LiquidGlassSurface
-                    glassStyle="regular"
-                    isDark={isDark}
-                    isInteractive
-                    borderRadius={22}
-                    style={styles.showMorePill}
-                  >
-                    {loadingMoreTracks ? (
-                      <ActivityIndicator size="small" color={theme.textPrimary} />
-                    ) : (
-                      <Text style={[styles.showMoreText, { color: theme.textPrimary }]}>
-                        {isAr ? 'عرض المزيد' : 'Show more'}
-                      </Text>
-                    )}
-                  </LiquidGlassSurface>
+                  {loadingMoreTracks ? (
+                    <ActivityIndicator size="small" color={ui.textPrimary} />
+                  ) : (
+                    <Text style={[styles.showMoreText, { color: ui.textPrimary }]}>
+                      {isAr ? 'عرض المزيد' : 'Show more'}
+                    </Text>
+                  )}
                 </TouchableOpacity>
               </View>
             }
@@ -922,7 +1105,7 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
         </View>
       </Modal>
 
-      {/* ── MODAL 2: Full Albums Grid (2-Col Portrait / 3-Col Landscape) ── */}
+      {/* ── MODAL 2: Full Albums Grid ── */}
       <Modal
         visible={albumsModalVisible}
         animationType="slide"
@@ -934,40 +1117,52 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
           style={[
             styles.modalContainer,
             {
-              backgroundColor: solidBgColor,
+              backgroundColor: ui.bg,
               paddingTop: Math.max(insets.top, 16),
             },
           ]}
         >
-          <View style={styles.modalHeader}>
-            <TouchableOpacity activeOpacity={0.75} onPress={() => setAlbumsModalVisible(false)}>
-              <LiquidGlassSurface
-                glassStyle="regular"
-                isDark={isDark}
-                isInteractive
-                borderRadius={20}
-                style={styles.modalBackCircle}
-              >
-                <Ionicons name="chevron-back" size={22} color={theme.textPrimary} />
-              </LiquidGlassSurface>
+          <View
+            style={[
+              styles.modalHeader,
+              { borderBottomColor: ui.hairline, flexDirection: rowDirection },
+            ]}
+          >
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={() => setAlbumsModalVisible(false)}
+              style={[
+                styles.navCircleBtn,
+                { backgroundColor: ui.pillBg, borderColor: ui.pillBorder },
+              ]}
+            >
+              <Ionicons
+                name={isAr ? 'chevron-forward' : 'chevron-back'}
+                size={21}
+                color={ui.textPrimary}
+              />
             </TouchableOpacity>
-            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
+            <Text style={[styles.modalTitle, { color: ui.textPrimary }]}>
               {isAr ? 'الألبومات' : 'Albums'}
             </Text>
-            <View style={{ width: 40 }} />
+            <View style={{ width: 38 }} />
           </View>
 
           <FlatList
             key={`artist-albums-${albumGridCols}`}
             data={allAlbums}
             numColumns={albumGridCols}
+            initialNumToRender={10}
+            maxToRenderPerBatch={8}
+            windowSize={5}
+            removeClippedSubviews={true}
             keyExtractor={(item, idx) => `modal-alb-${item.id || idx}-${idx}`}
             columnWrapperStyle={{
               justifyContent: 'flex-start',
               gap: 14,
               paddingHorizontal: modalHorizEdge,
             }}
-            contentContainerStyle={{ paddingBottom: insets.bottom + 36, paddingTop: 8, gap: 18 }}
+            contentContainerStyle={{ paddingBottom: insets.bottom + 36, paddingTop: 10, gap: 18 }}
             renderItem={({ item }) => (
               <TouchableOpacity
                 style={{ width: albumGridWidth }}
@@ -977,29 +1172,37 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
                   openAlbumDetails(item);
                 }}
               >
-                <Image
+                <CachedArtwork
                   source={getUniversalStudioArtworkSource(
                     item.cover || heroPortraitUri,
                     item.title,
-                    data?.name || resolvedName
+                    data?.name || resolvedName,
+                    undefined,
+                    { targetSize: 320 }
                   )}
+                  uri={item.cover || heroPortraitUri}
+                  title={item.title}
+                  artist={data?.name || resolvedName}
+                  mediaType="album"
+                  recyclingKey={`modal-alb-${item.id}`}
                   style={{
                     width: albumGridWidth,
                     height: albumGridWidth,
-                    borderRadius: 14,
                     marginBottom: 8,
                   }}
-                  contentFit="cover"
-                  cachePolicy="memory-disk"
+                  borderRadius={14}
+                  isDark={isDark}
+                  allowDownscaling={true}
+                  fallbackIcon="albums-outline"
                 />
                 <Text
-                  style={[styles.carouselTitle, { textAlign, writingDirection }]}
+                  style={[styles.carouselTitle, { color: ui.textPrimary, textAlign, writingDirection }]}
                   numberOfLines={1}
                 >
                   {item.title}
                 </Text>
                 <Text
-                  style={[styles.carouselYear, { textAlign, writingDirection }]}
+                  style={[styles.carouselYear, { color: ui.textSecondary, textAlign, writingDirection }]}
                   numberOfLines={1}
                 >
                   {item.year}
@@ -1010,7 +1213,7 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
         </View>
       </Modal>
 
-      {/* ── MODAL 3: Official Artist Channel Info Sheet ── */}
+      {/* ── MODAL 3: Artist / Channel Info Sheet ── */}
       <Modal
         visible={infoModalVisible}
         animationType="fade"
@@ -1023,57 +1226,67 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
           activeOpacity={1}
           onPress={() => setInfoModalVisible(false)}
         >
-          <LiquidGlassSurface
-            glassStyle="regular"
-            isDark={isDark}
-            isInteractive={false}
-            borderRadius={24}
+          <View
             style={[
               styles.infoCard,
               {
-                backgroundColor: isDark ? 'rgba(22, 26, 36, 0.92)' : 'rgba(255, 255, 255, 0.94)',
-                borderColor: isDark ? 'rgba(255,255,255,0.18)' : 'rgba(15,23,42,0.1)',
+                backgroundColor: ui.surfaceElevated,
+                borderColor: ui.border,
               },
             ]}
           >
             <View style={{ flexDirection: rowDirection, alignItems: 'center', gap: 14, marginBottom: 14 }}>
-              <Image
-                source={{ uri: heroPortraitUri }}
-                style={{ width: 62, height: 62, borderRadius: 31 }}
-                contentFit="cover"
-              />
+              {heroPortraitUri ? (
+                <Image
+                  source={{ uri: heroPortraitUri }}
+                  style={{ width: 58, height: 58, borderRadius: 29 }}
+                  contentFit="cover"
+                  allowDownscaling={true}
+                  cachePolicy="memory-disk"
+                />
+              ) : (
+                <View
+                  style={{
+                    width: 58,
+                    height: 58,
+                    borderRadius: 29,
+                    backgroundColor: ui.surface,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Ionicons name="person" size={24} color={ui.textMuted} />
+                </View>
+              )}
               <View style={{ flex: 1 }}>
                 <View style={{ flexDirection: rowDirection, alignItems: 'center', gap: 6 }}>
-                  <Text style={[styles.infoName, { color: theme.textPrimary }]} numberOfLines={1}>
+                  <Text
+                    style={[styles.infoName, { color: ui.textPrimary, textAlign, writingDirection }]}
+                    numberOfLines={1}
+                  >
                     {data?.name || resolvedName}
                   </Text>
                   {isOfficialArtist && (
-                    <Ionicons name="checkmark-circle" size={17} color="#0EA5E9" />
+                    <Ionicons name="checkmark-circle" size={16} color={ui.accent} />
                   )}
                 </View>
-                <Text style={{ color: theme.textSecondary, fontSize: 13, marginTop: 2 }}>
-                  {isOfficialArtist
-                    ? isAr
-                      ? 'فنان رسمي معتمد على YouTube Music'
-                      : 'Official Music Artist Channel'
-                    : isAr
-                      ? 'قناة يوتيوب'
-                      : 'YouTube Channel'}
+                <Text style={{ color: ui.textSecondary, fontSize: 13, marginTop: 2, textAlign }}>
+                  {badgeLabel}
                 </Text>
               </View>
             </View>
 
-            <View style={styles.infoStatsRow}>
-              <Text style={{ color: theme.textSecondary, fontSize: 13 }}>
-                {data?.subCount || 'Official Artist'}
+            <View style={[styles.infoStatsRow, { borderTopColor: ui.hairline, flexDirection: rowDirection }]}>
+              <Text style={{ color: ui.textSecondary, fontSize: 13 }}>
+                {data?.subCount || badgeLabel}
               </Text>
               {data?.handle ? (
-                <Text style={{ color: theme.textSecondary, fontSize: 13 }}>{data.handle}</Text>
+                <Text style={{ color: ui.textMuted, fontSize: 13 }}>{data.handle}</Text>
               ) : null}
             </View>
 
-            <View style={styles.infoStatsRow}>
-              <Text style={{ color: theme.textPrimary, fontSize: 13, fontWeight: '600' }}>
+            <View style={[styles.infoStatsRow, { borderTopColor: ui.hairline, flexDirection: rowDirection }]}>
+              <Text style={{ color: ui.textPrimary, fontSize: 13, fontWeight: '600' }}>
                 {isAr
                   ? `${data?.topTracks?.length || 0} أغنية • ${allAlbums.length} ألبوم`
                   : `${data?.topTracks?.length || 0} Songs · ${allAlbums.length} Albums`}
@@ -1081,322 +1294,332 @@ export const ArtistDetailsScreen = ({ route, navigation }: any) => {
             </View>
 
             <TouchableOpacity
-              style={[styles.infoCloseBtn, { backgroundColor: blueSkyAccent }]}
-              activeOpacity={0.8}
+              style={[styles.infoCloseBtn, { backgroundColor: ui.accent }]}
+              activeOpacity={0.82}
               onPress={() => setInfoModalVisible(false)}
             >
               <Text style={styles.infoCloseBtnText}>{isAr ? 'إغلاق' : 'Done'}</Text>
             </TouchableOpacity>
-          </LiquidGlassSurface>
+          </View>
         </TouchableOpacity>
       </Modal>
     </View>
   );
 };
 
-const createThemedStyles = (
-  theme: ThemeTokens,
-  isDark: boolean,
-  heroHeight: number,
-  screenWidth: number
-) =>
-  StyleSheet.create({
-    container: {
-      flex: 1,
-    },
-    pinnedHeroWrapper: {
-      position: 'absolute',
-      top: 0,
-      left: 0,
-      right: 0,
-      height: heroHeight,
-      zIndex: 0,
-    },
-    stickyHeader: {
-      position: 'absolute',
-      top: 0,
-      left: 0,
-      right: 0,
-      zIndex: 40,
-      justifyContent: 'center',
-      alignItems: 'center',
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.08)',
-      overflow: 'hidden',
-    },
-    stickyHeaderTitle: {
-      fontSize: 17,
-      fontWeight: '700',
-      color: theme.textPrimary,
-      maxWidth: Math.max(160, screenWidth - 180),
-    },
-    floatingTopBar: {
-      position: 'absolute',
-      left: 16,
-      right: 16,
-      zIndex: 50,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    glassCircleNav: {
-      width: 40,
-      height: 40,
-      borderRadius: 20,
-      justifyContent: 'center',
-      alignItems: 'center',
-      backgroundColor: 'rgba(120, 120, 128, 0.34)',
-      borderWidth: 1,
-      borderColor: 'rgba(255,255,255,0.22)',
-      overflow: 'hidden',
-    },
-    glassRightPill: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      height: 40,
-      paddingHorizontal: 6,
-      borderRadius: 20,
-      backgroundColor: 'rgba(120, 120, 128, 0.34)',
-      borderWidth: 1,
-      borderColor: 'rgba(255,255,255,0.22)',
-      overflow: 'hidden',
-      gap: 4,
-    },
-    glassPillIconBtn: {
-      width: 34,
-      height: 34,
-      justifyContent: 'center',
-      alignItems: 'center',
-    },
-    heroOverlayContent: {
-      alignItems: 'center',
-      paddingTop: 18,
-      paddingHorizontal: 20,
-      paddingBottom: 20,
-    },
-    artistNameRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      marginBottom: 14,
-    },
-    heroArtistName: {
-      fontSize: 33,
-      fontWeight: '800',
-      color: '#FFFFFF',
-      textAlign: 'center',
-      letterSpacing: -0.5,
-      textShadowColor: 'rgba(0,0,0,0.4)',
-      textShadowOffset: { width: 0, height: 2 },
-      textShadowRadius: 10,
-    },
-    normalChannelBadge: {
-      paddingHorizontal: 10,
-      paddingVertical: 3,
-      borderRadius: 10,
-      backgroundColor: 'rgba(255,255,255,0.16)',
-      marginBottom: 10,
-    },
-    normalChannelBadgeText: {
-      color: '#FFFFFF',
-      fontSize: 11,
-      fontWeight: '700',
-    },
-    heroActionsRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 18,
-    },
-    heroSecondaryCircle: {
-      width: 46,
-      height: 46,
-      borderRadius: 23,
-      justifyContent: 'center',
-      alignItems: 'center',
-      backgroundColor: 'rgba(255,255,255,0.18)',
-      borderWidth: 1,
-      borderColor: 'rgba(255,255,255,0.26)',
-      overflow: 'hidden',
-    },
-    heroPlayCircle: {
-      width: 64,
-      height: 64,
-      borderRadius: 32,
-      backgroundColor: '#FFFFFF',
-      justifyContent: 'center',
-      alignItems: 'center',
-      shadowColor: '#000',
-      shadowOffset: { width: 0, height: 6 },
-      shadowOpacity: 0.28,
-      shadowRadius: 12,
-      elevation: 6,
-    },
-    bodySurface: {
-      paddingTop: 6,
-    },
-    sectionBlock: {
-      marginBottom: 24,
-    },
-    sectionHeaderBtn: {
-      paddingHorizontal: 18,
-      marginBottom: 12,
-      alignItems: 'center',
-      gap: 4,
-    },
-    sectionTitle: {
-      fontSize: 21,
-      fontWeight: '800',
-      color: theme.textPrimary,
-      letterSpacing: -0.3,
-    },
-    songRow: {
-      paddingHorizontal: 18,
-      paddingVertical: 8,
-      alignItems: 'center',
-      gap: 12,
-    },
-    songCover: {
-      width: 50,
-      height: 50,
-      borderRadius: 8,
-    },
-    songInfo: {
-      flex: 1,
-    },
-    songTitle: {
-      fontSize: 16,
-      fontWeight: '600',
-      color: theme.textPrimary,
-      marginBottom: 2,
-    },
-    songSubtitle: {
-      fontSize: 13,
-      fontWeight: '400',
-      color: theme.textSecondary,
-    },
-    songMoreBtn: {
-      padding: 6,
-    },
-    songDivider: {
-      height: StyleSheet.hairlineWidth,
-      backgroundColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.08)',
-      marginLeft: 80,
-      marginRight: 18,
-    },
-    carouselContent: {
-      paddingHorizontal: 18,
-      gap: 14,
-    },
-    essentialCard: {
-      width: 174,
-    },
-    essentialCover: {
-      width: 174,
-      height: 174,
-      borderRadius: 14,
-      marginBottom: 8,
-    },
-    albumCarouselCard: {
-      width: 158,
-    },
-    albumCarouselCover: {
-      width: 158,
-      height: 158,
-      borderRadius: 14,
-      marginBottom: 8,
-    },
-    carouselTitle: {
-      fontSize: 14.5,
-      fontWeight: '600',
-      color: theme.textPrimary,
-      marginBottom: 2,
-    },
-    carouselYear: {
-      fontSize: 13,
-      fontWeight: '400',
-      color: theme.textSecondary,
-    },
-    modalContainer: {
-      flex: 1,
-    },
-    modalHeader: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      paddingHorizontal: 16,
-      paddingBottom: 12,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)',
-    },
-    modalBackCircle: {
-      width: 40,
-      height: 40,
-      borderRadius: 20,
-      justifyContent: 'center',
-      alignItems: 'center',
-      backgroundColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.06)',
-      borderWidth: 1,
-      borderColor: isDark ? 'rgba(255,255,255,0.18)' : 'rgba(0,0,0,0.08)',
-      overflow: 'hidden',
-    },
-    modalTitle: {
-      fontSize: 17.5,
-      fontWeight: '700',
-    },
-    showMoreWrapper: {
-      alignItems: 'center',
-      marginTop: 18,
-      marginBottom: 10,
-    },
-    showMorePill: {
-      paddingHorizontal: 26,
-      paddingVertical: 11,
-      borderRadius: 22,
-      backgroundColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.06)',
-      borderWidth: 1,
-      borderColor: isDark ? 'rgba(255,255,255,0.18)' : 'rgba(0,0,0,0.08)',
-      overflow: 'hidden',
-    },
-    showMoreText: {
-      fontSize: 14,
-      fontWeight: '700',
-    },
-    infoBackdrop: {
-      flex: 1,
-      backgroundColor: 'rgba(0,0,0,0.55)',
-      justifyContent: 'center',
-      paddingHorizontal: 24,
-    },
-    infoCard: {
-      padding: 20,
-      borderRadius: 24,
-      borderWidth: 1,
-      overflow: 'hidden',
-    },
-    infoName: {
-      fontSize: 18,
-      fontWeight: '800',
-    },
-    infoStatsRow: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      paddingVertical: 8,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.08)',
-    },
-    infoCloseBtn: {
-      marginTop: 14,
-      backgroundColor: '#0EA5E9',
-      paddingVertical: 11,
-      borderRadius: 14,
-      alignItems: 'center',
-    },
-    infoCloseBtnText: {
-      color: '#FFFFFF',
-      fontSize: 15,
-      fontWeight: '700',
-    },
-  });
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+  },
+  topWashGradient: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 360,
+  },
+  profileHero: {
+    alignItems: 'center',
+    paddingHorizontal: 22,
+    paddingBottom: 24,
+  },
+  avatarFrame: {
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 16,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.16,
+    shadowRadius: 18,
+    elevation: 6,
+  },
+  avatarFallbackIcon: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  nameCluster: {
+    alignItems: 'center',
+    marginBottom: 18,
+  },
+  artistNameRow: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 6,
+  },
+  heroArtistName: {
+    fontSize: 28,
+    fontWeight: '800',
+    textAlign: 'center',
+    letterSpacing: -0.45,
+  },
+  badgeRow: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  identityBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 3.5,
+    borderRadius: 12,
+  },
+  identityBadgeText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  subCountText: {
+    fontSize: 12.5,
+    fontWeight: '500',
+  },
+  heroActionsRow: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  playPrimaryPill: {
+    height: 44,
+    paddingHorizontal: 24,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+  },
+  playPrimaryText: {
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  actionSecondaryPill: {
+    height: 44,
+    paddingHorizontal: 18,
+    borderRadius: 22,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  actionSecondaryText: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  actionIconCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  skeletonWrapper: {
+    paddingTop: 4,
+  },
+  bodySurface: {
+    paddingTop: 4,
+  },
+  sectionBlock: {
+    marginBottom: 24,
+  },
+  sectionHeaderBtn: {
+    paddingHorizontal: 18,
+    marginBottom: 12,
+    alignItems: 'center',
+    gap: 4,
+  },
+  sectionTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+    letterSpacing: -0.3,
+  },
+  songRow: {
+    paddingHorizontal: 18,
+    paddingVertical: 8,
+    alignItems: 'center',
+    gap: 12,
+  },
+  songCover: {
+    width: 50,
+    height: 50,
+  },
+  songInfo: {
+    flex: 1,
+  },
+  songTitle: {
+    fontSize: 15.5,
+    fontWeight: '600',
+    marginBottom: 2,
+  },
+  songSubtitle: {
+    fontSize: 12.5,
+    fontWeight: '400',
+  },
+  songMoreBtn: {
+    padding: 6,
+  },
+  songDivider: {
+    height: StyleSheet.hairlineWidth,
+  },
+  carouselContent: {
+    paddingHorizontal: 18,
+    gap: 14,
+  },
+  essentialCard: {
+    width: 168,
+  },
+  essentialCover: {
+    width: 168,
+    height: 168,
+    marginBottom: 8,
+  },
+  albumCarouselCard: {
+    width: 150,
+  },
+  albumCarouselCover: {
+    width: 150,
+    height: 150,
+    marginBottom: 8,
+  },
+  carouselTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    marginBottom: 2,
+  },
+  carouselYear: {
+    fontSize: 12.5,
+    fontWeight: '400',
+  },
+  errorCard: {
+    marginHorizontal: 20,
+    marginTop: 12,
+    paddingVertical: 28,
+    paddingHorizontal: 20,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    gap: 8,
+  },
+  errorTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  errorSub: {
+    fontSize: 13.5,
+    textAlign: 'center',
+    marginBottom: 6,
+  },
+  retryBtn: {
+    paddingHorizontal: 22,
+    paddingVertical: 10,
+    borderRadius: 20,
+  },
+  retryBtnText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  stickyHeader: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 40,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  stickyHeaderTitle: {
+    fontSize: 16.5,
+    fontWeight: '700',
+  },
+  floatingTopBar: {
+    position: 'absolute',
+    zIndex: 50,
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  navCircleBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    borderWidth: StyleSheet.hairlineWidth,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  navRightPill: {
+    height: 38,
+    paddingHorizontal: 5,
+    borderRadius: 19,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    gap: 2,
+  },
+  navPillIconBtn: {
+    width: 32,
+    height: 32,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  modalContainer: {
+    flex: 1,
+  },
+  modalHeader: {
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+  },
+  showMoreWrapper: {
+    alignItems: 'center',
+    marginTop: 18,
+    marginBottom: 10,
+  },
+  showMorePill: {
+    paddingHorizontal: 26,
+    paddingVertical: 11,
+    borderRadius: 22,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  showMoreText: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  infoBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.52)',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+  },
+  infoCard: {
+    padding: 20,
+    borderRadius: 22,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  infoName: {
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  infoStatsRow: {
+    justifyContent: 'space-between',
+    paddingVertical: 9,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  infoCloseBtn: {
+    marginTop: 14,
+    paddingVertical: 11,
+    borderRadius: 14,
+    alignItems: 'center',
+  },
+  infoCloseBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+});
 
 export default ArtistDetailsScreen;

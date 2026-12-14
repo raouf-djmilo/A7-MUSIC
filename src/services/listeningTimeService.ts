@@ -1,6 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AppState } from 'react-native';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { useNetworkStore } from './networkService';
 
 const LISTENING_TIME_CACHE_KEY = '@nouble_listening_seconds_';
 
@@ -13,6 +15,9 @@ let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let storageSaveCounter = 0;
 let activeUserId: string | null = null;
 let lastKnownTotal = 0;
+let isHeartbeatDesired = false;
+let backgroundedAtMs: number | null = null;
+let appStateSub: { remove: () => void } | null = null;
 
 /**
  * Derives and formats listening time into hours and minutes
@@ -100,6 +105,7 @@ export const fetchTotalListeningSeconds = async (userId: string): Promise<number
  */
 export const flushListeningSecondsToFirebase = async () => {
   if (!activeUserId || pendingDeltaSeconds <= 0) return;
+  if (!useNetworkStore.getState().isOnline) return;
 
   const deltaToFlush = pendingDeltaSeconds;
   pendingDeltaSeconds = 0;
@@ -150,46 +156,95 @@ export const trackListeningSecond = (userId: string, secondsDelta: number = 1) =
   notifyListeners(lastKnownTotal);
 
   if (syncTimer) clearTimeout(syncTimer);
-  // Debounce sync to Firebase every 15 seconds
+  if (!useNetworkStore.getState().isOnline) return;
+  // Debounce sync to Firebase every 30 seconds when online
   syncTimer = setTimeout(() => {
     flushListeningSecondsToFirebase();
-  }, 15000);
+  }, 30000);
 };
 
-/**
- * ⚡ Real-Time Heartbeat Timer (Interval 1s)
- * Runs continuously while music playback is active.
- */
-export const startListeningHeartbeat = (userId: string) => {
-  if (!userId) return;
-  activeUserId = userId;
+const persistListeningSecondsLocal = () => {
+  if (!activeUserId || lastKnownTotal <= 0) return;
+  AsyncStorage.setItem(
+    `${LISTENING_TIME_CACHE_KEY}${activeUserId}`,
+    String(lastKnownTotal)
+  ).catch(() => {});
+};
 
-  if (heartbeatTimer) return; // Already running
+const settleBackgroundListeningDelta = () => {
+  if (backgroundedAtMs === null || !activeUserId) return;
+  const elapsedSec = Math.floor((Date.now() - backgroundedAtMs) / 1000);
+  backgroundedAtMs = null;
+  // Clamp single background session reasonably (1s .. 4 hours) to ignore clock skew
+  if (elapsedSec >= 1 && elapsedSec <= 14400) {
+    trackListeningSecond(activeUserId, elapsedSec);
+    persistListeningSecondsLocal();
+  }
+};
+
+const startHeartbeatIntervalIfActive = () => {
+  if (!isHeartbeatDesired || !activeUserId) return;
+  if (AppState.currentState !== 'active') return;
+  settleBackgroundListeningDelta();
+  if (heartbeatTimer) return;
 
   heartbeatTimer = setInterval(() => {
-    if (!activeUserId) return;
+    if (!activeUserId || AppState.currentState !== 'active') return;
     trackListeningSecond(activeUserId, 1);
 
     storageSaveCounter += 1;
-    // Save to AsyncStorage every 10 seconds
-    if (storageSaveCounter >= 10) {
+    // Save to AsyncStorage every 30 seconds
+    if (storageSaveCounter >= 30) {
       storageSaveCounter = 0;
-      AsyncStorage.setItem(
-        `${LISTENING_TIME_CACHE_KEY}${activeUserId}`,
-        String(lastKnownTotal)
-      ).catch(() => {});
+      persistListeningSecondsLocal();
     }
   }, 1000);
 };
 
-/**
- * Stops the Heartbeat Timer and flushes pending seconds
- */
-export const stopListeningHeartbeat = () => {
+const pauseHeartbeatInterval = (enteringBackground: boolean = false) => {
   if (heartbeatTimer) {
     clearInterval(heartbeatTimer);
     heartbeatTimer = null;
   }
   storageSaveCounter = 0;
+  if (enteringBackground && isHeartbeatDesired && backgroundedAtMs === null) {
+    backgroundedAtMs = Date.now();
+  }
+  persistListeningSecondsLocal();
+};
+
+/**
+ * ⚡ Real-Time Heartbeat Timer (Interval 1s while active in foreground)
+ * Automatically pauses when AppState leaves 'active' and computes elapsed lock-screen
+ * playback via Date.now() delta upon foreground return or pause (zero background wakeups).
+ */
+export const startListeningHeartbeat = (userId: string) => {
+  if (!userId) return;
+  activeUserId = userId;
+  isHeartbeatDesired = true;
+  if (AppState.currentState !== 'active' && backgroundedAtMs === null) {
+    backgroundedAtMs = Date.now();
+  }
+
+  if (!appStateSub) {
+    appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        startHeartbeatIntervalIfActive();
+      } else {
+        pauseHeartbeatInterval(true);
+      }
+    });
+  }
+
+  startHeartbeatIntervalIfActive();
+};
+
+/**
+ * Stops the Heartbeat Timer, settles any lock-screen elapsed delta, and flushes pending seconds
+ */
+export const stopListeningHeartbeat = () => {
+  settleBackgroundListeningDelta();
+  isHeartbeatDesired = false;
+  pauseHeartbeatInterval(false);
   flushListeningSecondsToFirebase();
 };

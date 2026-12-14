@@ -76,37 +76,37 @@ export function getTrackAtmosphericTint(
   isDark: boolean = true
 ): AtmosphericPalette {
   if (!track) {
-    const defaultAccent = '#1DB954';
+    const defaultAccent = '#38BDF8';
     return isDark
       ? {
-          baseHue: 142,
-          accentHue: 142,
-          top: 'rgba(26, 32, 44, 0.85)',
-          mid: 'rgba(16, 20, 28, 0.92)',
-          bottom: '#080a10',
+          baseHue: 215,
+          accentHue: 215,
+          top: 'rgba(22, 26, 36, 0.92)',
+          mid: 'rgba(14, 16, 22, 0.96)',
+          bottom: '#0B0C10',
           accent: defaultAccent,
-          accentContrastText: '#000000',
-          accentGlow: 'rgba(29, 185, 84, 0.65)',
-          ambientGlow: 'rgba(29, 185, 84, 0.35)',
-          borderTint: 'rgba(29, 185, 84, 0.30)',
-          miniBg1: 'rgba(22, 28, 38, 0.88)',
-          miniBg2: 'rgba(14, 18, 24, 0.94)',
-          miniBorderTint: 'rgba(29, 185, 84, 0.25)',
+          accentContrastText: '#FFFFFF',
+          accentGlow: 'rgba(56, 189, 248, 0.42)',
+          ambientGlow: 'rgba(56, 189, 248, 0.22)',
+          borderTint: 'rgba(255, 255, 255, 0.14)',
+          miniBg1: 'rgba(20, 23, 30, 0.90)',
+          miniBg2: 'rgba(13, 15, 20, 0.95)',
+          miniBorderTint: 'rgba(255, 255, 255, 0.14)',
         }
       : {
-          baseHue: 142,
-          accentHue: 142,
-          top: 'rgba(240, 242, 245, 0.90)',
-          mid: 'rgba(248, 249, 250, 0.95)',
+          baseHue: 215,
+          accentHue: 215,
+          top: 'rgba(242, 245, 250, 0.95)',
+          mid: 'rgba(248, 249, 252, 0.98)',
           bottom: '#FFFFFF',
-          accent: '#10B981',
+          accent: '#0EA5E9',
           accentContrastText: '#FFFFFF',
-          accentGlow: 'rgba(16, 185, 129, 0.45)',
-          ambientGlow: 'rgba(16, 185, 129, 0.25)',
-          borderTint: 'rgba(0, 0, 0, 0.08)',
-          miniBg1: 'rgba(255, 255, 255, 0.92)',
-          miniBg2: 'rgba(245, 246, 248, 0.96)',
-          miniBorderTint: 'rgba(0, 0, 0, 0.08)',
+          accentGlow: 'rgba(14, 165, 233, 0.30)',
+          ambientGlow: 'rgba(14, 165, 233, 0.18)',
+          borderTint: 'rgba(15, 23, 42, 0.08)',
+          miniBg1: 'rgba(255, 255, 255, 0.94)',
+          miniBg2: 'rgba(245, 247, 251, 0.98)',
+          miniBorderTint: 'rgba(15, 23, 42, 0.08)',
         };
   }
 

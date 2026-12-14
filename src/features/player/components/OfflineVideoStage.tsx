@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AppState,
   View,
   Text,
   TouchableOpacity,
@@ -19,6 +20,7 @@ import { LiquidGlassSurface } from '../../../components/LiquidGlassSurface';
 import { nativeAudioService } from '../../../services/nativeAudioService';
 import type { DownloadedTrack, DownloadMediaMode } from '../../../services/downloadService';
 import { useAudioStore, type Track } from '../../../store/useAudioStore';
+import { usePlaybackProgressStore } from '../../../store/usePlaybackProgressStore';
 
 interface OfflineVideoStageProps {
   track: Track;
@@ -77,17 +79,28 @@ export const OfflineVideoStage: React.FC<OfflineVideoStageProps> = ({
   const hasLocalVideo = Boolean(videoLocalUri && videoLocalUri.startsWith('file://'));
   const hasLocalAudio = Boolean(audioLocalUri && audioLocalUri.startsWith('file://'));
 
-  // Determine when this stage needs to take over visuals/prompts
+  const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      setIsAppActive(next === 'active');
+    });
+    return () => sub.remove();
+  }, []);
+
+  // Determine when this stage needs to take over visuals/prompts.
+  // Requiring `isAppActive` immediately pauses & releases the hardware video decoder
+  // the moment the user leaves the app or locks the screen (0% background GPU/video heat).
   const showOfflineVideoMissingCard =
     playerMediaMode === 'video' && !isOnline && !hasLocalVideo && isPlayerModalVisible;
   const showOfflineAudioMissingCard =
     playerMediaMode === 'cover' && !isOnline && hasLocalVideo && !hasLocalAudio && isPlayerModalVisible;
   const shouldRenderLocalVideo =
-    playerMediaMode === 'video' && hasLocalVideo && isPlayerModalVisible;
+    playerMediaMode === 'video' && hasLocalVideo && isPlayerModalVisible && isAppActive;
 
   const [sharedPlayer, setSharedPlayer] = useState<any>(() => nativeAudioService.getVideoPlayer());
   const [mutedSyncPlayer, setMutedSyncPlayer] = useState<any>(null);
   const mutedPlayerRef = useRef<any>(null);
+  const seekVersion = usePlaybackProgressStore((s) => s.seekVersion);
 
   // Expo Go: share single active VideoPlayer directly from nativeAudioService
   useEffect(() => {
@@ -121,7 +134,8 @@ export const OfflineVideoStage: React.FC<OfflineVideoStageProps> = ({
       vp.volume = 0;
       vp.staysActiveInBackground = false;
       vp.showNowPlayingNotification = false;
-      const startSec = Math.max(0, (useAudioStore.getState().positionMillis || 0) / 1000);
+      vp.timeUpdateEventInterval = 0;
+      const startSec = Math.max(0, (usePlaybackProgressStore.getState().positionMillis || 0) / 1000);
       if (startSec > 0) vp.currentTime = startSec;
       if (isPlaying) vp.play();
       if (!cancelled) {
@@ -146,40 +160,41 @@ export const OfflineVideoStage: React.FC<OfflineVideoStageProps> = ({
     };
   }, [isTrackPlayerRuntime, shouldRenderLocalVideo, videoLocalUri]);
 
-  // Keep muted video player in sync with TrackPlayer play/pause & timeline in Production IPA
+  // Instant 0ms sync when user plays/pauses or scrubs the timeline (`seekVersion`)
   useEffect(() => {
     const vp = mutedPlayerRef.current;
     if (!isTrackPlayerRuntime || !vp || !shouldRenderLocalVideo) return;
     try {
+      const posSec = Math.max(0, (usePlaybackProgressStore.getState().positionMillis || 0) / 1000);
+      if (Math.abs((vp.currentTime || 0) - posSec) > 0.35) {
+        vp.currentTime = posSec;
+      }
       if (isPlaying) {
-        const posSec = Math.max(0, (useAudioStore.getState().positionMillis || 0) / 1000);
-        if (Math.abs((vp.currentTime || 0) - posSec) > 0.5) {
-          vp.currentTime = posSec;
-        }
-        vp.play();
+        if (!vp.playing) vp.play();
       } else {
-        vp.pause();
+        if (vp.playing) vp.pause();
       }
     } catch {}
-  }, [isTrackPlayerRuntime, isPlaying, shouldRenderLocalVideo]);
+  }, [isTrackPlayerRuntime, isPlaying, shouldRenderLocalVideo, seekVersion]);
 
+  // Low-frequency thermal-safe drift guard (2.5s / 1.6s tolerance) instead of 450ms keyframe seek storms
   useEffect(() => {
-    if (!isTrackPlayerRuntime || !shouldRenderLocalVideo) return;
+    if (!isTrackPlayerRuntime || !shouldRenderLocalVideo || !isPlaying || !isAppActive) return;
     const interval = setInterval(() => {
       const vp = mutedPlayerRef.current;
-      if (!vp) return;
+      if (!vp || AppState.currentState !== 'active') return;
       const state = useAudioStore.getState();
-      const targetSec = Math.max(0, (state.positionMillis || 0) / 1000);
+      const targetSec = Math.max(0, (usePlaybackProgressStore.getState().positionMillis || 0) / 1000);
       try {
         if (state.isPlaying && !vp.playing) vp.play();
         if (!state.isPlaying && vp.playing) vp.pause();
-        if (Math.abs((vp.currentTime || 0) - targetSec) > 0.55) {
+        if (Math.abs((vp.currentTime || 0) - targetSec) > 1.6) {
           vp.currentTime = targetSec;
         }
       } catch {}
-    }, 450);
+    }, 2500);
     return () => clearInterval(interval);
-  }, [isTrackPlayerRuntime, shouldRenderLocalVideo]);
+  }, [isTrackPlayerRuntime, shouldRenderLocalVideo, isPlaying, isAppActive]);
 
   const isVideoFullscreenSV = useSharedValue(isVideoFullscreen ? 1 : 0);
 

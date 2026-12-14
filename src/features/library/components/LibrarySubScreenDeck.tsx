@@ -44,6 +44,8 @@ export const LibrarySubScreenDeck: React.FC<LibrarySubScreenDeckProps> = React.m
     const dirSV = useSharedValue(isAr ? -1 : 1);
     const progress = useSharedValue(activeSection ? 1 : 0);
     const isClosingSV = useSharedValue(false);
+    const touchStartX = useSharedValue(-1);
+    const touchStartY = useSharedValue(0);
 
     useEffect(() => {
       widthSV.value = width;
@@ -73,19 +75,58 @@ export const LibrarySubScreenDeck: React.FC<LibrarySubScreenDeckProps> = React.m
       }
     }, [activeSection, mountedSection, progress, isClosingSV]);
 
+    // Strict iOS-style screen-edge pan-back (36px edge zone only) so inner vertical FlatLists
+    // and horizontal 3-tab swiping inside Downloaded NEVER experience gesture conflict or stickiness.
     const panBackGesture = Gesture.Pan()
-      .activeOffsetX(isAr ? [-28, -999] : [28, 999])
-      .failOffsetY([-12, 12])
+      .manualActivation(true)
+      .onTouchesDown((e, state) => {
+        'worklet';
+        const touch = e.allTouches[0];
+        if (!touch) {
+          state.fail();
+          return;
+        }
+        const w = Math.max(widthSV.value, 320);
+        const edgeZone = 36;
+        const startedAtEdge = isAr ? touch.x >= w - edgeZone : touch.x <= edgeZone;
+        if (!startedAtEdge) {
+          touchStartX.value = -1;
+          state.fail();
+          return;
+        }
+        touchStartX.value = touch.x;
+        touchStartY.value = touch.y;
+      })
+      .onTouchesMove((e, state) => {
+        'worklet';
+        if (touchStartX.value < 0) {
+          state.fail();
+          return;
+        }
+        const touch = e.changedTouches[0];
+        if (!touch) return;
+        const dx = isAr ? touchStartX.value - touch.x : touch.x - touchStartX.value;
+        const dy = Math.abs(touch.y - touchStartY.value);
+        if (dy > 14 || dx < -12) {
+          touchStartX.value = -1;
+          state.fail();
+        } else if (dx > 16) {
+          state.activate();
+        }
+      })
       .onStart(() => {
+        'worklet';
         isClosingSV.value = false;
       })
       .onUpdate((e) => {
+        'worklet';
         const w = Math.max(widthSV.value, 320);
         const signedDrag = isAr ? -e.translationX : e.translationX;
         const clamped = Math.max(0, Math.min(1, 1 - signedDrag / w));
         progress.value = clamped;
       })
       .onEnd((e) => {
+        'worklet';
         const w = Math.max(widthSV.value, 320);
         const signedVel = isAr ? -e.velocityX : e.velocityX;
         const signedDrag = isAr ? -e.translationX : e.translationX;
@@ -106,6 +147,8 @@ export const LibrarySubScreenDeck: React.FC<LibrarySubScreenDeckProps> = React.m
         }
       })
       .onFinalize(() => {
+        'worklet';
+        touchStartX.value = -1;
         // Recover cleanly if gesture was cancelled/interrupted mid-swipe so the deck NEVER freezes half-open!
         if (!isClosingSV.value && progress.value < 0.995) {
           progress.value = withSpring(1, DECK_SPRING);

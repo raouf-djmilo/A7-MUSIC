@@ -13,6 +13,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import * as Haptics from 'expo-haptics';
 import { useAudioStore } from '../../../store/useAudioStore';
+import { usePlaybackProgressStore } from '../../../store/usePlaybackProgressStore';
 import { useFreeTimelineScrubber } from '../hooks/useFreeTimelineScrubber';
 
 export interface AppleTimelineScrubberProps {
@@ -20,6 +21,7 @@ export interface AppleTimelineScrubberProps {
   isDark?: boolean;
   themeMuted?: string;
   onScrubbingStateChange?: (isScrubbing: boolean) => void;
+  isVisible?: boolean;
 }
 
 /** 
@@ -49,10 +51,11 @@ export const AppleTimelineScrubber: React.FC<AppleTimelineScrubberProps> = React
   isDark = true,
   themeMuted,
   onScrubbingStateChange,
+  isVisible = true,
 }) => {
-  // اشتراك ذاتي معزول في متجر الصوت لمنع إعادة رسم شاشة المشغل بالكامل
-  const storePosition = useAudioStore((s) => s.positionMillis);
-  const storeDuration = useAudioStore((s) => s.durationMillis);
+  // اشتراك ذاتي معزول في متجر التقدم لمنع إعادة رسم شاشة المشغل بالكامل
+  const storePosition = usePlaybackProgressStore((s) => (isVisible ? s.positionMillis : 0));
+  const storeDuration = usePlaybackProgressStore((s) => (isVisible ? s.durationMillis : 0));
   const trackDuration = useAudioStore((s) => s.currentTrack?.duration || 180000);
   const seekTo = useAudioStore((s) => s.seekTo);
 
@@ -93,13 +96,14 @@ export const AppleTimelineScrubber: React.FC<AppleTimelineScrubberProps> = React
 
   const [liveTimeMillis, setLiveTimeMillis] = useState(displayTime);
 
-  // مزامنة التايملاين مع حركة الأغنية في حالة عدم لمس المستخدم للشاشة
+  // مزامنة التايملاين مع حركة الأغنية فقط عندما يكون المشغل ظاهرًا
   useEffect(() => {
+    if (!isVisible) return;
     if (isDraggingInternal.value === 0) {
       visualRatio.value = progressRatio;
       setLiveTimeMillis(displayTime);
     }
-  }, [progressRatio, displayTime]);
+  }, [isVisible, progressRatio, displayTime]);
 
   const handleLayout = (e: LayoutChangeEvent) => {
     trackWidth.value = e.nativeEvent.layout.width;

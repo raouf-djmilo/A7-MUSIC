@@ -1,6 +1,5 @@
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import {
-  AppState,
   Platform,
   StyleProp,
   StyleSheet,
@@ -120,7 +119,8 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = ({
   const navigation = useContext(NavigationContext);
   const [backdropEpoch, setBackdropEpoch] = useState(0);
 
-  // Re-synchronize native UIVisualEffectView / UIGlassEffect whenever screen regains focus or app resumes
+  // Re-synchronize native UIVisualEffectView / UIGlassEffect ONLY on screen navigation focus
+  // (avoids tearing down & remounting every BlurView/GlassView across the entire app on AppState changes).
   useEffect(() => {
     if (Platform.OS !== 'ios') return;
 
@@ -130,13 +130,8 @@ export const LiquidGlassSurface: React.FC<LiquidGlassSurfaceProps> = ({
         ? navigation.addListener('focus', bump)
         : undefined;
 
-    const appSub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') bump();
-    });
-
     return () => {
       unsubFocus?.();
-      appSub.remove();
     };
   }, [navigation]);
 

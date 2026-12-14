@@ -188,6 +188,29 @@ interface A7MediaEngineNativeModule {
     audioPath: string,
     outputPath: string
   ) => Promise<string>;
+  /** Reads and clears the latest URL saved by A7ShareExtension in App Group UserDefaults */
+  consumeSharedUrl?: () => Promise<string | null>;
+  /** Donates INSendMessageIntent so iOS promotes A7 MUSIC into top Siri Share Suggestions */
+  donateShareSuggestion?: (title?: string | null) => Promise<boolean>;
+  /** Hardware-accelerated iOS AVFoundation Video Clip Trimmer & Aspect Cropper (max 60s) */
+  exportTrimmedVideoClip?: (
+    inputPath: string,
+    startSec: number,
+    endSec: number,
+    targetAspect: number,
+    cropFit: 'fill' | 'fit',
+    outputPath: string,
+    separateAudioPath?: string | null
+  ) => Promise<string>;
+  /** Hardware-accelerated Cover Artwork + Trimmed AAC Audio -> Shareable HD MP4 Video Clip (max 60s) */
+  exportCoverAudioClip?: (
+    imagePath: string,
+    audioPath: string,
+    startSec: number,
+    endSec: number,
+    targetAspect: number,
+    outputPath: string
+  ) => Promise<string>;
   addListener?: (eventName: string, listener: (payload: any) => void) => { remove: () => void };
 }
 

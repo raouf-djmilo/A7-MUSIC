@@ -109,7 +109,7 @@ const assets = (iosMeta.assets || []).map((assetMeta) => {
 
 const nowIso = new Date().toISOString();
 const commitSha = (process.env.GITHUB_SHA || 'local').slice(0, 7);
-const defaultUserHeadline = 'تحديث A7 MUSIC — واجهة تفاعلية محسّنة وتنبيهات أذكى';
+const defaultUserHeadline = 'تحديث A7 MUSIC v1.6.15 — استوديو المشاركة 4K وتقطيع الفيديو HD ومعالجة حرارة الآيفون';
 let rawCommitTitle = '';
 try {
   rawCommitTitle = execSync('git log -1 --pretty=%s', { encoding: 'utf8' }).trim();
@@ -130,10 +130,10 @@ const customHighlightsRaw = process.env.OTA_HIGHLIGHTS || '';
 const highlights = customHighlightsRaw
   ? customHighlightsRaw.split('|').map((s) => s.trim()).filter(Boolean)
   : [
-      'تصميم دائري مصقول لأيقونة الحساب (Avatar) في جميع الشاشات الرئيسية',
-      'خلفيات تفاعلية بأسلوب Apple Music مستخلصة من ألوان الغلاف في الوضعين النهاري والليلي',
-      'تفاعل كامل لشاشة مشغّل الموسيقى مع Light Mode وDark Mode بسلاسة وتباين عالٍ',
-      'تحسين إشعارات التحديث وشريط التنبيهات لتظهر برسائل واضحة دون تكرار عشوائي',
+      'استوديو مشاركة احترافي 4K للأغاني والكلمات ومقاطع الفيديو (9:16 و4:5 و1:1 و16:9) مع حفظ ومشاركة HD مباشرة',
+      'شريط تقطيع فيديو متطور بمعيار CapCut مع التكبير (1× / 2× / 4×) والضبط بالثانية ومعاينة فورية',
+      'محرك ألوان حقيقي مستخلص من الغلاف لخلفية المشغّل وبطاقات المشاركة مع نظام كلمات أذكى',
+      'معالجة جذرية لحرارة الآيفون واستنزاف البطارية في الوضع الأوفلاين وتحسين سلاسة القوائم والذاكرة',
     ];
 
 const updateId = deterministicUuid(`${runtimeVersion}:${bundleHash}:${nowIso}`);

@@ -166,6 +166,8 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
   );
   const lastSelfSelectedIdRef = useRef<string | null>(null);
   const audioSwitchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prewarmDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prewarmSeqRef = useRef<number>(0);
   const isRefreshingRef = useRef(isRefreshing);
   isRefreshingRef.current = isRefreshing;
   const lastRefreshEndedAtRef = useRef(0);
@@ -192,6 +194,10 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
   useEffect(() => {
     return () => {
       cancelPendingAudioSwitch();
+      if (prewarmDebounceTimerRef.current) {
+        clearTimeout(prewarmDebounceTimerRef.current);
+        prewarmDebounceTimerRef.current = null;
+      }
     };
   }, [cancelPendingAudioSwitch]);
 
@@ -204,24 +210,48 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
 
   const prefetchNeighborhoodArtwork = useCallback(
     (centerArrayIdx: number, list: typeof tracks) => {
-      // Ordered center-first so focused track's cover & colors warm first (<1ms cache hits)
-      const offsets = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5];
-      for (const delta of offsets) {
+      // Strictly prefetch ONLY the 2 immediate neighbors (-1, +1) plus center to protect RAM/CPU
+      const immediateOffsets = [0, 1, -1];
+      for (const delta of immediateOffsets) {
         const neighbor = list[centerArrayIdx + delta];
-        if (!neighbor) continue;
-        if (neighbor.thumbnail) {
-          const sources = getUniversalStudioArtworkSource(
-            neighbor.thumbnail,
-            neighbor.title,
-            neighbor.artist,
-            neighbor.videoId,
-            { preferMaxRes: false }
-          );
-          const firstUrl =
-            typeof sources?.[0] === 'string' ? sources[0] : (sources?.[0] as any)?.uri;
-          if (firstUrl) {
-            Image.prefetch(firstUrl).catch(() => {});
-            if (Math.abs(delta) <= 2) {
+        if (!neighbor?.thumbnail) continue;
+        const sources = getUniversalStudioArtworkSource(
+          neighbor.thumbnail,
+          neighbor.title,
+          neighbor.artist,
+          neighbor.videoId,
+          { preferMaxRes: false, targetSize: 512 }
+        );
+        const firstUrl =
+          typeof sources?.[0] === 'string' ? sources[0] : (sources?.[0] as any)?.uri;
+        if (firstUrl) {
+          Image.prefetch(firstUrl).catch(() => {});
+        }
+      }
+
+      // Debounce Rust resolveSmartCover & palette extraction (240ms) so fast swipes cancel intermediate work
+      if (prewarmDebounceTimerRef.current) {
+        clearTimeout(prewarmDebounceTimerRef.current);
+      }
+      const seq = ++prewarmSeqRef.current;
+      prewarmDebounceTimerRef.current = setTimeout(() => {
+        prewarmDebounceTimerRef.current = null;
+        if (seq !== prewarmSeqRef.current) return;
+
+        for (const delta of [0, 1, -1]) {
+          const neighbor = list[centerArrayIdx + delta];
+          if (!neighbor) continue;
+          if (neighbor.thumbnail) {
+            const sources = getUniversalStudioArtworkSource(
+              neighbor.thumbnail,
+              neighbor.title,
+              neighbor.artist,
+              neighbor.videoId,
+              { preferMaxRes: false, targetSize: 512 }
+            );
+            const firstUrl =
+              typeof sources?.[0] === 'string' ? sources[0] : (sources?.[0] as any)?.uri;
+            if (firstUrl) {
               prewarmCoverPalette(firstUrl, {
                 videoId: neighbor.videoId,
                 title: neighbor.title,
@@ -229,17 +259,16 @@ export const CoverFlowMusicCarousel: React.FC<CoverFlowMusicCarouselProps> = Rea
               });
             }
           }
+          if (delta === 0) {
+            prewarmSmartCoverNativeAsync({
+              videoId: neighbor.videoId,
+              thumbnail: neighbor.thumbnail,
+              title: neighbor.title,
+              artist: neighbor.artist,
+            }).catch(() => {});
+          }
         }
-        // Native Rust parallel verification + SQLite artwork & palette pre-cache
-        if (Math.abs(delta) <= 2) {
-          prewarmSmartCoverNativeAsync({
-            videoId: neighbor.videoId,
-            thumbnail: neighbor.thumbnail,
-            title: neighbor.title,
-            artist: neighbor.artist,
-          }).catch(() => {});
-        }
-      }
+      }, 240);
     },
     []
   );

@@ -22,6 +22,7 @@ import * as Haptics from 'expo-haptics';
 import { useTheme } from '../theme/ThemeContext';
 import { useLanguageStore } from '../store/useLanguageStore';
 import { Track, useAudioStore } from '../store/useAudioStore';
+import { usePlaybackProgressStore } from '../store/usePlaybackProgressStore';
 import {
   addTrackToFirebasePlaylist,
   UserPlaylist,
@@ -244,7 +245,7 @@ export const MusicLibrary = () => {
       const isCurrent = currentTrack?.videoId === track.videoId;
       if (isCurrent) {
         const s = useAudioStore.getState();
-        if (!s.isPlaying && s.activeEngine === 'youtube' && s.positionMillis <= 1200) {
+        if (!s.isPlaying && s.activeEngine === 'youtube' && usePlaybackProgressStore.getState().positionMillis <= 1200) {
           playTrack(track, queue, idx, 'LibrarySongs');
         } else {
           togglePlay();

@@ -19,6 +19,7 @@ on:
       - 'App.tsx'
       - 'index.ts'
       - 'assets/**'
+      - '.github/scripts/generate-ota-manifest.mjs'
 
 permissions:
   contents: write
@@ -40,6 +41,9 @@ jobs:
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps
+
+      - name: Apply patches
+        run: npx patch-package || true
 
       - name: Export iOS JS Bundle & Assets
         run: npx expo export --platform ios --output-dir dist-ota

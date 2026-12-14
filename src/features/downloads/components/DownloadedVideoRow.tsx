@@ -3,6 +3,7 @@ import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'rea
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { CachedArtwork } from '../../music/components/CachedArtwork';
+import { getUniversalStudioArtworkSource } from '../../../utils/artworkHelper';
 import { ToastManager } from '../../../components/InAppToast';
 import {
   downloadService,
@@ -112,11 +113,19 @@ export const DownloadedVideoRow: React.FC<DownloadedVideoRowProps> = React.memo(
             ]}
           >
             <CachedArtwork
+              source={getUniversalStudioArtworkSource(
+                item.artworkLocalUri || item.thumbnail,
+                item.title,
+                item.artist,
+                item.videoId,
+                { targetSize: 256 }
+              )}
               uri={item.artworkLocalUri || item.thumbnail}
               recyclingKey={`dl-vid-${item.videoId}`}
               style={styles.videoThumb}
               borderRadius={9}
               isDark={isDark}
+              allowDownscaling={true}
               fallbackIcon="videocam-outline"
               fallbackIconSize={20}
             />

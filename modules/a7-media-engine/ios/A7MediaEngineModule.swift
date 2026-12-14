@@ -1,7 +1,10 @@
 import AVFoundation
+import CoreGraphics
 import CoreMedia
+import CoreVideo
 import ExpoModulesCore
 import Foundation
+import Intents
 import UIKit
 
 /// True iOS Background URLSession download coordinator so large video downloads survive
@@ -661,6 +664,400 @@ public final class A7MediaEngineModule: Module {
           }
         } catch {
           promise.reject("A7_MUX_ERROR", error.localizedDescription)
+        }
+      }
+    }
+
+    AsyncFunction("consumeSharedUrl") { () -> String? in
+      guard let defaults = UserDefaults(suiteName: "group.com.a7music.shared") else {
+        return nil
+      }
+      guard let sharedUrl = defaults.string(forKey: "a7_shared_url"), !sharedUrl.isEmpty else {
+        return nil
+      }
+      let ts = defaults.double(forKey: "a7_shared_timestamp")
+      defaults.removeObject(forKey: "a7_shared_url")
+      defaults.removeObject(forKey: "a7_shared_timestamp")
+      defaults.synchronize()
+      if ts > 0 && (Date().timeIntervalSince1970 - ts) > 120 {
+        return nil
+      }
+      return sharedUrl
+    }
+
+    AsyncFunction("donateShareSuggestion") { (title: String?) -> Bool in
+      let handle = INPersonHandle(value: "a7music.downloader", type: .unknown)
+      let recipient = INPerson(
+        personHandle: handle,
+        nameComponents: nil,
+        displayName: "A7 MUSIC",
+        image: nil,
+        contactIdentifier: nil,
+        customIdentifier: "a7music.quick.download"
+      )
+      let spoken = (title?.isEmpty == false ? title! : "A7 MUSIC")
+      let groupName = INSpeakableString(spokenPhrase: spoken)
+      let intent = INSendMessageIntent(
+        recipients: [recipient],
+        outgoingMessageType: .outgoingMessageText,
+        content: nil,
+        speakableGroupName: groupName,
+        conversationIdentifier: "a7music.share.downloader",
+        serviceName: "A7 MUSIC",
+        sender: nil,
+        attachments: nil
+      )
+      let interaction = INInteraction(intent: intent, response: nil)
+      interaction.direction = .outgoing
+      interaction.donate(completion: nil)
+      return true
+    }
+
+    // Hardware-accelerated Video Clip Trimmer & Aspect-Ratio Cropper (AVFoundation, max 60s)
+    // Supports BOTH muxed MP4s AND adaptive separate video + audio streams (e.g. 720p H.264 + 128k AAC)
+    AsyncFunction("exportTrimmedVideoClip") { (
+      inputPath: String,
+      startSec: Double,
+      endSec: Double,
+      targetAspect: Double,
+      cropFit: String,
+      outputPath: String,
+      separateAudioPath: String?,
+      promise: Promise
+    ) in
+      let cleanIn = inputPath.replacingOccurrences(of: "file://", with: "")
+      let cleanOut = outputPath.replacingOccurrences(of: "file://", with: "")
+      let inUrl = URL(fileURLWithPath: cleanIn)
+      let outUrl = URL(fileURLWithPath: cleanOut)
+
+      guard FileManager.default.fileExists(atPath: cleanIn) else {
+        promise.reject("A7_CLIP_MISSING", "Input video file does not exist")
+        return
+      }
+
+      let asset = AVURLAsset(url: inUrl)
+      let totalDurationSec = CMTimeGetSeconds(asset.duration)
+      guard totalDurationSec.isFinite && totalDurationSec > 0.5 else {
+        promise.reject("A7_CLIP_DURATION", "Could not read video duration")
+        return
+      }
+
+      let safeStart = max(0.0, min(startSec, max(0.0, totalDurationSec - 2.0)))
+      let requestedLen = max(2.0, min(60.0, endSec - safeStart))
+      let safeDuration = min(requestedLen, totalDurationSec - safeStart)
+      let timeRange = CMTimeRange(
+        start: CMTime(seconds: safeStart, preferredTimescale: 600),
+        duration: CMTime(seconds: safeDuration, preferredTimescale: 600)
+      )
+
+      let composition = AVMutableComposition()
+      guard
+        let srcVideoTrack = asset.tracks(withMediaType: .video).first,
+        let compVideoTrack = composition.addMutableTrack(
+          withMediaType: .video,
+          preferredTrackID: kCMPersistentTrackID_Invalid
+        )
+      else {
+        promise.reject("A7_CLIP_TRACK", "Video track missing from input file")
+        return
+      }
+
+      do {
+        try compVideoTrack.insertTimeRange(timeRange, of: srcVideoTrack, at: .zero)
+        // Prefer separate adaptive audio track if provided; otherwise use embedded audio track
+        var chosenAudioTrack: AVAssetTrack? = nil
+        if let rawSepAudio = separateAudioPath, !rawSepAudio.isEmpty {
+          let cleanAud = rawSepAudio.replacingOccurrences(of: "file://", with: "")
+          if FileManager.default.fileExists(atPath: cleanAud) {
+            let audAsset = AVURLAsset(url: URL(fileURLWithPath: cleanAud))
+            chosenAudioTrack = audAsset.tracks(withMediaType: .audio).first
+          }
+        }
+        if chosenAudioTrack == nil {
+          chosenAudioTrack = asset.tracks(withMediaType: .audio).first
+        }
+        if let srcAudioTrack = chosenAudioTrack,
+           let compAudioTrack = composition.addMutableTrack(
+             withMediaType: .audio,
+             preferredTrackID: kCMPersistentTrackID_Invalid
+           ) {
+          let audDurSec = CMTimeGetSeconds(srcAudioTrack.timeRange.duration)
+          let clampedAudDur = audDurSec.isFinite && audDurSec > safeStart
+            ? min(safeDuration, audDurSec - safeStart)
+            : safeDuration
+          if clampedAudDur > 0.2 {
+            let audRange = CMTimeRange(
+              start: CMTime(seconds: safeStart, preferredTimescale: 600),
+              duration: CMTime(seconds: clampedAudDur, preferredTimescale: 600)
+            )
+            try compAudioTrack.insertTimeRange(audRange, of: srcAudioTrack, at: .zero)
+          }
+        }
+      } catch {
+        promise.reject("A7_CLIP_INSERT", error.localizedDescription)
+        return
+      }
+
+      let natSize = srcVideoTrack.naturalSize
+      let prefTransform = srcVideoTrack.preferredTransform
+      let transformedRect = CGRect(origin: .zero, size: natSize).applying(prefTransform)
+      let orientedW = abs(transformedRect.width)
+      let orientedH = abs(transformedRect.height)
+
+      let safeAspect = max(0.45, min(2.0, targetAspect))
+      let baseShort: CGFloat = 720.0
+      var outW: CGFloat = safeAspect >= 1.0 ? baseShort * CGFloat(safeAspect) : baseShort
+      var outH: CGFloat = safeAspect >= 1.0 ? baseShort : baseShort / CGFloat(safeAspect)
+      let maxDim = max(outW, outH)
+      if maxDim > 1080.0 {
+        let down = 1080.0 / maxDim
+        outW *= down
+        outH *= down
+      }
+      let renderW = max(2, floor(outW / 2.0) * 2.0)
+      let renderH = max(2, floor(outH / 2.0) * 2.0)
+      let renderSize = CGSize(width: renderW, height: renderH)
+
+      let scaleX = renderW / max(1, orientedW)
+      let scaleY = renderH / max(1, orientedH)
+      let scale = (cropFit == "fit") ? min(scaleX, scaleY) : max(scaleX, scaleY)
+
+      let normalizeOrigin = CGAffineTransform(
+        translationX: -transformedRect.origin.x,
+        y: -transformedRect.origin.y
+      )
+      let scaledW = orientedW * scale
+      let scaledH = orientedH * scale
+      let centerTx = (renderW - scaledW) / 2.0
+      let centerTy = (renderH - scaledH) / 2.0
+
+      let finalTransform = prefTransform
+        .concatenating(normalizeOrigin)
+        .concatenating(CGAffineTransform(scaleX: scale, y: scale))
+        .concatenating(CGAffineTransform(translationX: centerTx, y: centerTy))
+
+      let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compVideoTrack)
+      layerInstruction.setTransform(finalTransform, at: .zero)
+
+      let instruction = AVMutableVideoCompositionInstruction()
+      instruction.timeRange = CMTimeRange(start: .zero, duration: timeRange.duration)
+      instruction.layerInstructions = [layerInstruction]
+
+      let videoComposition = AVMutableVideoComposition()
+      videoComposition.renderSize = renderSize
+      videoComposition.frameDuration = CMTime(value: 1, timescale: 30)
+      videoComposition.instructions = [instruction]
+
+      try? FileManager.default.removeItem(at: outUrl)
+      try? FileManager.default.createDirectory(
+        at: outUrl.deletingLastPathComponent(),
+        withIntermediateDirectories: true
+      )
+
+      guard let exporter = AVAssetExportSession(
+        asset: composition,
+        presetName: AVAssetExportPresetHighestQuality
+      ) else {
+        promise.reject("A7_CLIP_EXPORTER", "Unable to create AVAssetExportSession")
+        return
+      }
+
+      exporter.outputURL = outUrl
+      exporter.outputFileType = .mp4
+      exporter.shouldOptimizeForNetworkUse = true
+      exporter.videoComposition = videoComposition
+
+      exporter.exportAsynchronously {
+        if exporter.status == .completed {
+          promise.resolve(Self.ensureFileUri(cleanOut))
+        } else {
+          promise.reject(
+            "A7_CLIP_EXPORT_FAILED",
+            exporter.error?.localizedDescription ?? "Video clip export failed"
+          )
+        }
+      }
+    }
+
+    // Hardware-accelerated Cover Image + Trimmed Audio -> Shareable HD MP4 Video Clip (max 60s)
+    AsyncFunction("exportCoverAudioClip") { (
+      imagePath: String,
+      audioPath: String,
+      startSec: Double,
+      endSec: Double,
+      targetAspect: Double,
+      outputPath: String,
+      promise: Promise
+    ) in
+      self.downloadWorkerQueue.async {
+        let cleanImg = imagePath.replacingOccurrences(of: "file://", with: "")
+        let cleanAud = audioPath.replacingOccurrences(of: "file://", with: "")
+        let cleanOut = outputPath.replacingOccurrences(of: "file://", with: "")
+
+        guard let uiImage = UIImage(contentsOfFile: cleanImg), let cgImg = uiImage.cgImage else {
+          promise.reject("A7_COVER_CLIP_IMG", "Cover image missing or unreadable")
+          return
+        }
+        guard FileManager.default.fileExists(atPath: cleanAud) else {
+          promise.reject("A7_COVER_CLIP_AUD", "Audio file missing")
+          return
+        }
+
+        let audioAsset = AVURLAsset(url: URL(fileURLWithPath: cleanAud))
+        let totalDur = CMTimeGetSeconds(audioAsset.duration)
+        guard totalDur.isFinite && totalDur > 0.5 else {
+          promise.reject("A7_COVER_CLIP_DUR", "Audio duration unreadable")
+          return
+        }
+
+        let safeStart = max(0.0, min(startSec, max(0.0, totalDur - 2.0)))
+        let safeDur = min(max(2.0, min(60.0, endSec - safeStart)), totalDur - safeStart)
+
+        let safeAspect = max(0.45, min(2.0, targetAspect))
+        let baseShort: CGFloat = 720.0
+        var outW: CGFloat = safeAspect >= 1.0 ? baseShort * CGFloat(safeAspect) : baseShort
+        var outH: CGFloat = safeAspect >= 1.0 ? baseShort : baseShort / CGFloat(safeAspect)
+        let maxDim = max(outW, outH)
+        if maxDim > 1080.0 {
+          let down = 1080.0 / maxDim
+          outW *= down
+          outH *= down
+        }
+        let renderW = Int(max(2, floor(outW / 2.0) * 2.0))
+        let renderH = Int(max(2, floor(outH / 2.0) * 2.0))
+
+        let tempVidPath = cleanOut + ".vonly.mp4"
+        let tempVidUrl = URL(fileURLWithPath: tempVidPath)
+        let finalOutUrl = URL(fileURLWithPath: cleanOut)
+        try? FileManager.default.removeItem(at: tempVidUrl)
+        try? FileManager.default.removeItem(at: finalOutUrl)
+        try? FileManager.default.createDirectory(
+          at: finalOutUrl.deletingLastPathComponent(),
+          withIntermediateDirectories: true
+        )
+
+        do {
+          // 1. Write lightweight 1fps static H.264 video frame buffer matching audio clip duration
+          let writer = try AVAssetWriter(outputURL: tempVidUrl, fileType: .mp4)
+          let settings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: renderW,
+            AVVideoHeightKey: renderH,
+          ]
+          let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+          input.expectsMediaDataInRealTime = false
+          let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+              kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32ARGB,
+              kCVPixelBufferWidthKey as String: renderW,
+              kCVPixelBufferHeightKey as String: renderH,
+            ]
+          )
+          writer.add(input)
+          writer.startWriting()
+          writer.startSession(atSourceTime: .zero)
+
+          var pixelBufferOpt: CVPixelBuffer?
+          let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            renderW,
+            renderH,
+            kCVPixelFormatType_32ARGB,
+            [
+              kCVPixelBufferCGImageCompatibilityKey as String: true,
+              kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+            ] as CFDictionary,
+            &pixelBufferOpt
+          )
+          guard status == kCVReturnSuccess, let pixelBuffer = pixelBufferOpt else {
+            throw NSError(domain: "A7CoverClip", code: -1, userInfo: [NSLocalizedDescriptionKey: "PixelBuffer allocation failed"])
+          }
+
+          CVPixelBufferLockBaseAddress(pixelBuffer, [])
+          if let ctx = CGContext(
+            data: CVPixelBufferGetBaseAddress(pixelBuffer),
+            width: renderW,
+            height: renderH,
+            bitsPerComponent: 8,
+            bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer),
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue
+          ) {
+            ctx.setFillColor(UIColor(red: 0.06, green: 0.07, blue: 0.09, alpha: 1.0).cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: renderW, height: renderH))
+
+            // Aspect-fill cover card cleanly into renderW x renderH
+            let imgW = CGFloat(cgImg.width)
+            let imgH = CGFloat(cgImg.height)
+            let fillScale = min(CGFloat(renderW) / max(1, imgW), CGFloat(renderH) / max(1, imgH))
+            let drawW = imgW * fillScale
+            let drawH = imgH * fillScale
+            let drawRect = CGRect(
+              x: (CGFloat(renderW) - drawW) / 2.0,
+              y: (CGFloat(renderH) - drawH) / 2.0,
+              width: drawW,
+              height: drawH
+            )
+            ctx.interpolationQuality = .high
+            ctx.draw(cgImg, in: drawRect)
+          }
+          CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+
+          let frameTimes: [Double] = [0.0, max(0.5, safeDur - 0.1)]
+          for sec in frameTimes {
+            while !input.isReadyForMoreMediaData {
+              Thread.sleep(forTimeInterval: 0.01)
+            }
+            adaptor.append(pixelBuffer, withPresentationTime: CMTime(seconds: sec, preferredTimescale: 600))
+          }
+          input.markAsFinished()
+
+          let sem = DispatchSemaphore(value: 0)
+          writer.finishWriting { sem.signal() }
+          sem.wait()
+
+          guard writer.status == .completed else {
+            throw writer.error ?? NSError(domain: "A7CoverClip", code: -2, userInfo: [NSLocalizedDescriptionKey: "Static video write failed"])
+          }
+
+          // 2. Passthrough-mux the static H.264 video + trimmed AAC audio slice into final MP4
+          let vidAsset = AVURLAsset(url: tempVidUrl)
+          let comp = AVMutableComposition()
+          guard
+            let vTrack = vidAsset.tracks(withMediaType: .video).first,
+            let aTrack = audioAsset.tracks(withMediaType: .audio).first,
+            let cVid = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
+            let cAud = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+          else {
+            throw NSError(domain: "A7CoverClip", code: -3, userInfo: [NSLocalizedDescriptionKey: "Missing tracks for cover clip mux"])
+          }
+
+          let audRange = CMTimeRange(
+            start: CMTime(seconds: safeStart, preferredTimescale: 600),
+            duration: CMTime(seconds: safeDur, preferredTimescale: 600)
+          )
+          let vidDur = CMTimeMinimum(vidAsset.duration, audRange.duration)
+          try cVid.insertTimeRange(CMTimeRange(start: .zero, duration: vidDur), of: vTrack, at: .zero)
+          try cAud.insertTimeRange(audRange, of: aTrack, at: .zero)
+
+          guard let exporter = AVAssetExportSession(asset: comp, presetName: AVAssetExportPresetPassthrough) else {
+            throw NSError(domain: "A7CoverClip", code: -4, userInfo: [NSLocalizedDescriptionKey: "Exporter init failed"])
+          }
+          exporter.outputURL = finalOutUrl
+          exporter.outputFileType = .mp4
+          exporter.shouldOptimizeForNetworkUse = true
+          exporter.exportAsynchronously {
+            try? FileManager.default.removeItem(at: tempVidUrl)
+            if exporter.status == .completed {
+              promise.resolve(Self.ensureFileUri(cleanOut))
+            } else {
+              promise.reject("A7_COVER_CLIP_FAIL", exporter.error?.localizedDescription ?? "Cover audio clip export failed")
+            }
+          }
+        } catch {
+          try? FileManager.default.removeItem(at: tempVidUrl)
+          promise.reject("A7_COVER_CLIP_ERR", error.localizedDescription)
         }
       }
     }

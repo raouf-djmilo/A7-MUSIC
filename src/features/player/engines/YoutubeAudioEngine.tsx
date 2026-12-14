@@ -5,6 +5,7 @@ import TrackPlayer, { State } from 'react-native-track-player';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { useAudioStore } from '../../../store/useAudioStore';
+import { usePlaybackProgressStore } from '../../../store/usePlaybackProgressStore';
 import { getUniversalStudioArtwork } from '../../../utils/artworkHelper';
 import { playerModalTranslateY } from '../../../utils/playerMotion';
 import {
@@ -1098,7 +1099,7 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
         getSnapshot: requestSnapshot,
         remount: () => {
           const s = useAudioStore.getState();
-          const curSec = Math.max(0, Math.floor(s.positionMillis / 1000));
+          const curSec = Math.max(0, Math.floor(usePlaybackProgressStore.getState().positionMillis / 1000));
           if (curSec > 0) pendingSeekSecRef.current = curSec;
           const vid = s.currentTrack?.videoId || '';
           lastLoadedVideoIdRef.current = null;
@@ -1162,7 +1163,7 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
         if (snap.currentTime > 0) {
           const curMillis = Math.floor(snap.currentTime * 1000);
           const durMillis =
-            snap.duration > 0 ? Math.floor(snap.duration * 1000) : store.durationMillis;
+            snap.duration > 0 ? Math.floor(snap.duration * 1000) : usePlaybackProgressStore.getState().durationMillis;
           store.updateProgress(curMillis, durMillis);
         }
 
@@ -1373,11 +1374,8 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
                   const durMs =
                     typeof prog.duration === 'number' && prog.duration > 2
                       ? Math.round(prog.duration * 1000)
-                      : cur.durationMillis;
-                  useAudioStore.setState({
-                    positionMillis: Math.round(prog.position * 1000),
-                    durationMillis: durMs,
-                  });
+                      : usePlaybackProgressStore.getState().durationMillis;
+                  usePlaybackProgressStore.getState().setProgress(Math.round(prog.position * 1000), durMs);
                 }
                 if (pb?.state === State.Playing && !cur.isUserPauseAction) {
                   useAudioStore.setState({
@@ -1429,9 +1427,10 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
 
       const store = useAudioStore.getState();
       const targetId = currentTrack.videoId;
+      const progressPos = usePlaybackProgressStore.getState().positionMillis;
       const startSec =
         pendingSeekSecRef.current ??
-        (store.positionMillis > 1500 ? Math.floor(store.positionMillis / 1000) : 0);
+        (progressPos > 1500 ? Math.floor(progressPos / 1000) : 0);
 
       if (lastLoadedVideoIdRef.current !== targetId) {
         pendingSeekSecRef.current = null;
@@ -1488,12 +1487,13 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
       const s = useAudioStore.getState();
       const pending = pendingLoadRef.current;
 
+      const progressPos = usePlaybackProgressStore.getState().positionMillis;
       if (s.activeEngine === 'youtube' && s.currentTrack?.videoId) {
         const desired = pending?.videoId === s.currentTrack.videoId ? pending : null;
         const startSec =
           pendingSeekSecRef.current ??
           desired?.startSec ??
-          (s.positionMillis > 1500 ? Math.floor(s.positionMillis / 1000) : 0);
+          (progressPos > 1500 ? Math.floor(progressPos / 1000) : 0);
         pendingSeekSecRef.current = null;
         pendingLoadRef.current = null;
 
@@ -1529,10 +1529,11 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
       if (playerReadyRef.current || pendingLoadRef.current) {
         const s = useAudioStore.getState();
         if (s.activeEngine === 'youtube' && s.currentTrack?.videoId && s.isPlaying && !s.isUserPauseAction) {
+          const progressPos = usePlaybackProgressStore.getState().positionMillis;
           const startSec =
             pendingSeekSecRef.current ??
             pendingLoadRef.current?.startSec ??
-            (s.positionMillis > 1500 ? Math.floor(s.positionMillis / 1000) : 0);
+            (progressPos > 1500 ? Math.floor(progressPos / 1000) : 0);
           const meta = buildTrackMeta(s.currentTrack);
           const metaArg = meta ? JSON.stringify(meta) : 'null';
           injectHostCall(
@@ -1580,7 +1581,7 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
           }
           beginTrackPlayerTransition(800);
           store
-            .handlePlaybackFallback(vid, Math.floor(store.positionMillis / 1000))
+            .handlePlaybackFallback(vid, Math.floor(usePlaybackProgressStore.getState().positionMillis / 1000))
             .catch(() => {});
           return;
         }
@@ -1591,7 +1592,7 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
             const durMillis =
               typeof msg.duration === 'number' && msg.duration > 0
                 ? Math.floor(msg.duration * 1000)
-                : store.durationMillis;
+                : usePlaybackProgressStore.getState().durationMillis;
             store.updateProgress(curMillis, durMillis);
           }
           return;
@@ -1707,8 +1708,9 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
           } else if (stateCode === 2) {
             handleEnginePausedSignal();
           } else if (stateCode === 0) {
-            const curSec = Math.floor(store.positionMillis / 1000);
-            const durSec = Math.floor(store.durationMillis / 1000);
+            const progress = usePlaybackProgressStore.getState();
+            const curSec = Math.floor(progress.positionMillis / 1000);
+            const durSec = Math.floor(progress.durationMillis / 1000);
             const trackKey = `${store.currentTrack?.videoId || ''}_${durSec}`;
             if ((curSec > 2 || durSec <= 2) && markTrackEndHandled(trackKey)) {
               store.handleTrackEnded().catch(() => {});
@@ -1830,7 +1832,7 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
             onLoadEnd={handleWebViewLoadEnd}
             onContentProcessDidTerminate={() => {
               const s = useAudioStore.getState();
-              const curSec = Math.max(0, Math.floor(s.positionMillis / 1000));
+              const curSec = Math.max(0, Math.floor(usePlaybackProgressStore.getState().positionMillis / 1000));
               if (curSec > 0) pendingSeekSecRef.current = curSec;
               const vid = s.currentTrack?.videoId || '';
               lastLoadedVideoIdRef.current = null;
@@ -1845,7 +1847,7 @@ export const YoutubeAudioEngine: React.FC<YoutubeAudioEngineProps> = React.memo(
               if (s.currentTrack) {
                 s.handlePlaybackFallback(
                   s.currentTrack.videoId,
-                  Math.floor(s.positionMillis / 1000)
+                  Math.floor(usePlaybackProgressStore.getState().positionMillis / 1000)
                 ).catch(() => {});
               }
             }}

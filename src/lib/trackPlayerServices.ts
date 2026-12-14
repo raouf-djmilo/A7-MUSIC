@@ -8,6 +8,7 @@ import TrackPlayer, {
   State,
 } from 'react-native-track-player';
 import { getLastUserToggleTimestamp, useAudioStore } from '../store/useAudioStore';
+import { usePlaybackProgressStore } from '../store/usePlaybackProgressStore';
 import {
   endTrackPlayerTransition,
   isTrackPlayerTransitioning,
@@ -19,6 +20,38 @@ let isPlaybackServiceRegistered = false;
 let isSetupComplete = false;
 let setupInFlightPromise: Promise<void> | null = null;
 let wasPausedByDuck = false;
+let lastTrackPlayerBackgroundMode: boolean | null = null;
+
+/**
+ * Ultra-low-footprint iOS background mode for TrackPlayer:
+ * - In background: sets `progressUpdateEventInterval: 0` so native RNTrackPlayer stops
+ *   crossing the JS bridge 2x/second while AVPlayer plays audio purely in hardware (~1% CPU).
+ * - On foreground resume: restores 0.5s ticks and syncs the exact live position once.
+ */
+export const setTrackPlayerBackgroundMode = async (inBackground: boolean): Promise<void> => {
+  if (!NativeModules.TrackPlayerModule || !isSetupComplete) return;
+  if (lastTrackPlayerBackgroundMode === inBackground) return;
+  lastTrackPlayerBackgroundMode = inBackground;
+  try {
+    await TrackPlayer.updateOptions({
+      progressUpdateEventInterval: inBackground ? 0 : 0.5,
+    });
+    if (!inBackground && useAudioStore.getState().activeEngine === 'native') {
+      const prog = await TrackPlayer.getProgress().catch(() => null);
+      if (prog && typeof prog.position === 'number' && isFinite(prog.position)) {
+        const durMs =
+          typeof prog.duration === 'number' && isFinite(prog.duration) && prog.duration > 2
+            ? Math.round(prog.duration * 1000)
+            : undefined;
+        usePlaybackProgressStore
+          .getState()
+          .setProgress(Math.round(Math.max(0, prog.position) * 1000), durMs);
+      }
+    }
+  } catch {
+    // Non-fatal during transition
+  }
+};
 
 export const PlaybackService = async () => {
   if (!NativeModules.TrackPlayerModule) return;
@@ -57,16 +90,18 @@ export const PlaybackService = async () => {
 
     TrackPlayer.addEventListener(Event.RemoteJumpForward, async (event: any) => {
       const store = useAudioStore.getState();
+      const progress = usePlaybackProgressStore.getState();
       const intervalSec = typeof event?.interval === 'number' && event.interval > 0 ? event.interval : 10;
-      const validDuration = store.durationMillis > 0 ? store.durationMillis : (store.currentTrack?.duration || 180000);
-      const targetMs = Math.min(validDuration, store.positionMillis + intervalSec * 1000);
+      const validDuration = progress.durationMillis > 0 ? progress.durationMillis : (store.currentTrack?.duration || 180000);
+      const targetMs = Math.min(validDuration, progress.positionMillis + intervalSec * 1000);
       await store.seekTo(targetMs);
     });
 
     TrackPlayer.addEventListener(Event.RemoteJumpBackward, async (event: any) => {
       const store = useAudioStore.getState();
+      const progress = usePlaybackProgressStore.getState();
       const intervalSec = typeof event?.interval === 'number' && event.interval > 0 ? event.interval : 10;
-      const targetMs = Math.max(0, store.positionMillis - intervalSec * 1000);
+      const targetMs = Math.max(0, progress.positionMillis - intervalSec * 1000);
       await store.seekTo(targetMs);
     });
 
@@ -101,7 +136,7 @@ export const PlaybackService = async () => {
 
       const posMs = Math.round(event.position * 1000);
       const rawDurSec = typeof event?.duration === 'number' && isFinite(event.duration) ? event.duration : 0;
-      const durMs = rawDurSec > 2 ? Math.round(rawDurSec * 1000) : store.durationMillis;
+      const durMs = rawDurSec > 2 ? Math.round(rawDurSec * 1000) : usePlaybackProgressStore.getState().durationMillis;
       store.updateProgress(posMs, durMs);
     });
 
@@ -153,11 +188,12 @@ export const PlaybackService = async () => {
         return;
       }
 
+      const progress = usePlaybackProgressStore.getState();
       const posMs =
         typeof event?.position === 'number' && isFinite(event.position) && event.position > 0
           ? event.position * 1000
-          : store.positionMillis;
-      const durMs = store.durationMillis || store.currentTrack?.duration || 0;
+          : progress.positionMillis;
+      const durMs = progress.durationMillis || store.currentTrack?.duration || 0;
 
       // Ignore false-positive ended fires at 0s during source replacement
       if (durMs > 15000 && posMs < Math.max(4000, durMs * 0.5)) {

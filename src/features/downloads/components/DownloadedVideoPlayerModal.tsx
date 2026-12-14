@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   Modal,
   StyleSheet,
   Text,
@@ -23,23 +24,47 @@ import { inferSourcePlatform } from '../core/sourceMetadataStore';
 
 export interface DownloadedVideoPlayerModalProps {
   item: DownloadedTrack | null;
+  videos?: DownloadedTrack[];
+  onSelectVideo?: (next: DownloadedTrack) => void;
   isAr: boolean;
   onClose: () => void;
 }
 
 const InnerVideoPlayerSurface: React.FC<{
   item: DownloadedTrack;
+  videos?: DownloadedTrack[];
+  onSelectVideo?: (next: DownloadedTrack) => void;
   isAr: boolean;
   onClose: () => void;
-}> = ({ item, isAr, onClose }) => {
+}> = ({ item, videos = [], onSelectVideo, isAr, onClose }) => {
   const insets = useSafeAreaInsets();
   const [savingToPhotos, setSavingToPhotos] = useState(false);
 
   const videoUri = item.videoLocalUri || '';
   const player = useVideoPlayer(videoUri, (p) => {
     p.loop = false;
+    p.staysActiveInBackground = false;
+    p.showNowPlayingNotification = false;
+    p.timeUpdateEventInterval = 0;
     p.play();
   });
+
+  // Pause immediately when app enters background/inactive and tear down cleanly on close/unmount
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active') {
+        try {
+          player.pause();
+        } catch {}
+      }
+    });
+    return () => {
+      sub.remove();
+      try {
+        player.pause();
+      } catch {}
+    };
+  }, [player]);
 
   // Pause background music automatically so video audio doesn't overlap
   useEffect(() => {
@@ -48,6 +73,22 @@ const InnerVideoPlayerSurface: React.FC<{
       audioState.togglePlay().catch(() => {});
     }
   }, []);
+
+  const currentIdx = videos.findIndex((v) => v.videoId === item.videoId);
+  const hasPrev = currentIdx > 0;
+  const hasNext = currentIdx >= 0 && currentIdx < videos.length - 1;
+
+  const handlePrevVideo = () => {
+    if (!hasPrev || !onSelectVideo) return;
+    Haptics.selectionAsync().catch(() => {});
+    onSelectVideo(videos[currentIdx - 1]);
+  };
+
+  const handleNextVideo = () => {
+    if (!hasNext || !onSelectVideo) return;
+    Haptics.selectionAsync().catch(() => {});
+    onSelectVideo(videos[currentIdx + 1]);
+  };
 
   const platformMeta = getPlatformMeta(item.sourcePlatform || inferSourcePlatform(item));
   const rowDirection = isAr ? 'row-reverse' : 'row';
@@ -95,7 +136,7 @@ const InnerVideoPlayerSurface: React.FC<{
         style={styles.videoCanvas}
         nativeControls
         contentFit="contain"
-        allowsPictureInPicture
+        allowsPictureInPicture={false}
       />
 
       {/* Top Translucent HUD */}
@@ -138,6 +179,29 @@ const InnerVideoPlayerSurface: React.FC<{
           </Text>
         </View>
 
+        {videos.length > 1 && onSelectVideo && (
+          <View style={[styles.navBtnsRow, { flexDirection: rowDirection }]}>
+            <TouchableOpacity
+              activeOpacity={0.78}
+              disabled={!hasPrev}
+              onPress={handlePrevVideo}
+              style={[styles.hudCircleBtn, !hasPrev && styles.hudBtnDisabled]}
+              accessibilityLabel={isAr ? 'الفيديو السابق' : 'Previous Video'}
+            >
+              <Ionicons name={isAr ? 'play-skip-forward' : 'play-skip-back'} size={17} color="#FFFFFF" />
+            </TouchableOpacity>
+            <TouchableOpacity
+              activeOpacity={0.78}
+              disabled={!hasNext}
+              onPress={handleNextVideo}
+              style={[styles.hudCircleBtn, !hasNext && styles.hudBtnDisabled]}
+              accessibilityLabel={isAr ? 'الفيديو التالي' : 'Next Video'}
+            >
+              <Ionicons name={isAr ? 'play-skip-back' : 'play-skip-forward'} size={17} color="#FFFFFF" />
+            </TouchableOpacity>
+          </View>
+        )}
+
         <TouchableOpacity
           activeOpacity={0.78}
           onPress={handleSaveToPhotos}
@@ -170,7 +234,7 @@ const InnerVideoPlayerSurface: React.FC<{
  * Plays TikTok, X, Pinterest, and YouTube videos directly without touching the Music queue.
  */
 export const DownloadedVideoPlayerModal: React.FC<DownloadedVideoPlayerModalProps> = React.memo(
-  ({ item, isAr, onClose }) => {
+  ({ item, videos, onSelectVideo, isAr, onClose }) => {
     if (!item || !item.videoLocalUri) return null;
 
     return (
@@ -181,7 +245,14 @@ export const DownloadedVideoPlayerModal: React.FC<DownloadedVideoPlayerModalProp
         supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
         onRequestClose={onClose}
       >
-        <InnerVideoPlayerSurface item={item} isAr={isAr} onClose={onClose} />
+        <InnerVideoPlayerSurface
+          key={item.videoId}
+          item={item}
+          videos={videos}
+          onSelectVideo={onSelectVideo}
+          isAr={isAr}
+          onClose={onClose}
+        />
       </Modal>
     );
   }
@@ -215,6 +286,13 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255, 255, 255, 0.16)',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  hudBtnDisabled: {
+    opacity: 0.35,
+  },
+  navBtnsRow: {
+    alignItems: 'center',
+    gap: 6,
   },
   hudMetaCol: {
     flex: 1,

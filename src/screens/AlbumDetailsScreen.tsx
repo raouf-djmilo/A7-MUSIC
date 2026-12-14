@@ -11,6 +11,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  StatusBar,
 } from 'react-native';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -350,38 +351,38 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
     () =>
       isDark
         ? {
-          baseBg: backdropPalette?.baseBg || '#0B0D12',
+          baseBg: '#0B0C10',
           primaryText: '#FFFFFF',
-          secondaryText: 'rgba(255, 255, 255, 0.80)',
-          mutedText: 'rgba(255, 255, 255, 0.64)',
-          divider: 'rgba(255, 255, 255, 0.14)',
-          coverBorder: 'rgba(255, 255, 255, 0.18)',
-          glassBtnBg: 'rgba(255, 255, 255, 0.14)',
-          glassBtnBorder: 'rgba(255, 255, 255, 0.24)',
+          secondaryText: 'rgba(255, 255, 255, 0.78)',
+          mutedText: 'rgba(255, 255, 255, 0.58)',
+          divider: 'rgba(255, 255, 255, 0.11)',
+          coverBorder: 'rgba(255, 255, 255, 0.16)',
+          glassBtnBg: 'rgba(255, 255, 255, 0.12)',
+          glassBtnBorder: 'rgba(255, 255, 255, 0.20)',
           playPillBg: '#FFFFFF',
-          playPillText: '#111827',
-          stickyBarBg: 'rgba(12, 14, 20, 0.58)',
-          sheetBg: 'rgba(22, 25, 34, 0.94)',
-          activeRowBg: 'rgba(255, 255, 255, 0.10)',
-          savedAccentBg: 'rgba(255, 255, 255, 0.24)',
+          playPillText: '#0B0C10',
+          stickyBarBg: 'rgba(11, 12, 16, 0.84)',
+          sheetBg: 'rgba(20, 22, 30, 0.96)',
+          activeRowBg: 'rgba(255, 255, 255, 0.08)',
+          savedAccentBg: 'rgba(255, 255, 255, 0.22)',
         }
         : {
-          baseBg: backdropPalette?.baseBg || '#E9EEF6',
+          baseBg: '#F8FAFC',
           primaryText: '#0F172A',
-          secondaryText: 'rgba(15, 23, 42, 0.80)',
-          mutedText: 'rgba(15, 23, 42, 0.66)',
-          divider: 'rgba(15, 23, 42, 0.12)',
-          coverBorder: 'rgba(15, 23, 42, 0.12)',
-          glassBtnBg: 'rgba(255, 255, 255, 0.44)',
-          glassBtnBorder: 'rgba(255, 255, 255, 0.65)',
+          secondaryText: 'rgba(15, 23, 42, 0.74)',
+          mutedText: 'rgba(15, 23, 42, 0.56)',
+          divider: 'rgba(15, 23, 42, 0.09)',
+          coverBorder: 'rgba(15, 23, 42, 0.10)',
+          glassBtnBg: 'rgba(255, 255, 255, 0.78)',
+          glassBtnBorder: 'rgba(15, 23, 42, 0.10)',
           playPillBg: '#0F172A',
           playPillText: '#FFFFFF',
-          stickyBarBg: 'rgba(255, 255, 255, 0.72)',
-          sheetBg: 'rgba(255, 255, 255, 0.96)',
-          activeRowBg: 'rgba(15, 23, 42, 0.07)',
-          savedAccentBg: 'rgba(15, 23, 42, 0.14)',
+          stickyBarBg: 'rgba(248, 250, 252, 0.88)',
+          sheetBg: 'rgba(255, 255, 255, 0.98)',
+          activeRowBg: 'rgba(15, 23, 42, 0.06)',
+          savedAccentBg: 'rgba(15, 23, 42, 0.12)',
         },
-    [isDark, backdropPalette?.baseBg]
+    [isDark]
   );
 
   const typeLabel = useMemo(() => {
@@ -615,7 +616,7 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
             borderRadius={11}
             isDark={isDark}
             priority="high"
-            allowDownscaling={false}
+            allowDownscaling={true}
             fallbackIconSize={isLandscape ? 46 : 60}
           />
         )}
@@ -780,7 +781,8 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
             rowCoverUri,
             tr.title,
             tr.artist || displayArtist,
-            tr.videoId
+            tr.videoId,
+            { targetSize: 200 }
           );
 
           const showSubArtist =
@@ -843,6 +845,7 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
                     ]}
                     borderRadius={6}
                     isDark={isDark}
+                    allowDownscaling={true}
                     fallbackIconSize={18}
                   />
                 )}
@@ -943,7 +946,8 @@ export const AlbumDetailsScreen = ({ route, navigation }: any) => {
 
   return (
     <View style={[styles.container, { backgroundColor: uiColors.baseBg }]}>
-      {/* ── Fixed Apple Music Style Dominant-Color Reactive Backdrop ── */}
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
+      {/* ── Fixed Lightweight Spotify-Style Reactive Backdrop (Adaptive Light & Dark Mode) ── */}
       <AppleReactiveBackdrop
         variant="collection"
         imageUri={studioCoverUri}

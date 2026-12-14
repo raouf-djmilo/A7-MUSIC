@@ -14,7 +14,7 @@ import {
   upsertFirebaseUserProfile,
 } from '../services/firebaseMusicDb';
 import { useAudioStore } from '../store/useAudioStore';
-import { useNetworkStore } from '../services/networkService';
+import { NetworkEventBus, useNetworkStore } from '../services/networkService';
 import { useLanguageStore } from '../store/useLanguageStore';
 import {
   clearGoogleOAuthTokens,
@@ -188,6 +188,49 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
 
   const hydrateFirebaseUser = useCallback(
     async (fbUser: FirebaseAuthUser, options?: { awaitYouTubeSync?: boolean }): Promise<AuthSession> => {
+      const isOnlineNow = useNetworkStore.getState().isOnline;
+
+      // Offline-first fast path: NEVER spin remote Firebase Auth/Firestore/YouTube calls when offline
+      if (!isOnlineNow) {
+        let cachedUser: Partial<User> | null = null;
+        let cachedToken = '';
+        try {
+          const [storedToken, storedUser] = await Promise.all([
+            AsyncStorage.getItem('userToken'),
+            AsyncStorage.getItem('userData'),
+          ]);
+          cachedToken = storedToken || '';
+          if (storedUser) cachedUser = JSON.parse(storedUser);
+        } catch {}
+
+        const offlineUser: User = {
+          id: fbUser.uid,
+          email: fbUser.email || cachedUser?.email || '',
+          full_name: fbUser.displayName || cachedUser?.full_name || 'A7 Listener',
+          username:
+            cachedUser?.username ||
+            buildFallbackHandle(fbUser.email, fbUser.displayName || 'A7 Listener', fbUser.uid),
+          bio: cachedUser?.bio,
+          phone_number: cachedUser?.phone_number,
+          avatar_url: cachedUser?.avatar_url || fbUser.photoURL || undefined,
+          total_listening_seconds: cachedUser?.total_listening_seconds ?? 0,
+          auth_provider: 'google',
+          created_at: cachedUser?.created_at,
+          updated_at: cachedUser?.updated_at || new Date().toISOString(),
+        };
+
+        const offlineSession: AuthSession = { token: cachedToken || fbUser.uid, user: offlineUser };
+        setSession(offlineSession);
+        setUser(offlineUser);
+        await setRecommendationUserScope(fbUser.uid);
+        await useAudioStore.getState().setActiveUserId(fbUser.uid);
+        const cachedYt = await getCachedYouTubeTasteProfile(fbUser.uid);
+        if (cachedYt) {
+          setYoutubeProfile(cachedYt);
+        }
+        return offlineSession;
+      }
+
       const token = await fbUser.getIdToken();
       let remoteProfile = null;
       try {
@@ -336,9 +379,19 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       }
     });
 
+    // Lazily re-hydrate cloud profile/likes once when returning from offline -> online
+    const unsubNet = NetworkEventBus.subscribe((online) => {
+      if (!mounted || !online) return;
+      const fbUser = auth.currentUser;
+      if (fbUser && !manualSignInInFlightRef.current) {
+        hydrateFirebaseUser(fbUser, { awaitYouTubeSync: false }).catch(() => {});
+      }
+    });
+
     return () => {
       mounted = false;
       unsubscribe();
+      unsubNet();
     };
   }, [hydrateFirebaseUser]);
 

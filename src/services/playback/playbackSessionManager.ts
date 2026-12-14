@@ -307,33 +307,22 @@ export const markTrackEndHandled = (trackKey: string): boolean => {
 };
 
 export const prewarmSilentBackgroundAnchor = async (): Promise<void> => {
-  if (Platform.OS === 'ios' && isNativeSystemAudioAvailable()) {
-    await activateNativeBackgroundAudioSessionAsync(false);
-    return;
-  }
-  if (_silentAnchorPlayer || _isStartingAnchor) return;
-  try {
-    _isStartingAnchor = true;
-    const expoVideo = require('expo-video');
-    if (typeof expoVideo?.createVideoPlayer !== 'function') return;
-    const silentUri = await getOrGenerateSilentAudioUri();
-    const anchor = expoVideo.createVideoPlayer({ uri: silentUri });
-    anchor.loop = true;
-    // File frames are pure digital silence; non-zero gain keeps CoreAudio output mixer active in iOS background
-    anchor.volume = 0.05;
-    anchor.isMuted = false;
-    anchor.staysActiveInBackground = true;
-    anchor.showNowPlayingNotification = false;
-    anchor.audioMixingMode = 'mixWithOthers';
-    _silentAnchorPlayer = anchor;
-  } catch {
-    // Non-fatal
-  } finally {
-    _isStartingAnchor = false;
-  }
+  // Intentionally lazy: NEVER spin up a silent audio loop or wake AVAudioSession at boot
+  // before the user actually starts WebView playback. Native AVPlayer owns background audio directly.
+  return;
 };
 
 export const startSilentBackgroundKeepAlive = async (): Promise<void> => {
+  // Strict thermal/battery guard: NEVER run the looping silent PCM keep-alive when native
+  // AVPlayer/TrackPlayer owns playback (offline music, downloaded tracks, or Rust proxy).
+  try {
+    const storeState = require('../../store/useAudioStore').useAudioStore.getState();
+    if (storeState?.activeEngine === 'native' || !storeState?.backgroundAudioEnabled) {
+      stopNativeSilentAnchorAsync().catch(() => {});
+      return;
+    }
+  } catch {}
+
   if (Platform.OS === 'ios' && isNativeSystemAudioAvailable()) {
     await startNativeSilentAnchorAsync();
     return;

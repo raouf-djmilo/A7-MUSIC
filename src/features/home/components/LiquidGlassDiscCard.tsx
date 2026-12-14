@@ -17,7 +17,6 @@ import Animated, {
 
 import { useTheme } from '../../../theme/ThemeContext';
 import { useAudioStore } from '../../../store/useAudioStore';
-import { LiquidGlassSurface } from '../../../components/LiquidGlassSurface';
 import { CachedArtwork } from '../../music/components/CachedArtwork';
 import { getUniversalStudioArtworkSource } from '../../../utils/artworkHelper';
 import { getTrackAtmosphericTint } from '../../../services/atmosphericColorEngine';
@@ -222,10 +221,10 @@ export const LiquidGlassDiscCard: React.FC<LiquidGlassDiscCardProps> = React.mem
                 {
                   borderRadius: coverRadius,
                   borderCurve: 'continuous',
-                  backgroundColor: atmosphericTint.mid,
+                  backgroundColor: isDark ? '#151821' : '#EBEEF4',
                   borderColor: isDark
-                    ? 'rgba(255, 255, 255, 0.18)'
-                    : 'rgba(255, 255, 255, 0.85)',
+                    ? 'rgba(255, 255, 255, 0.14)'
+                    : 'rgba(15, 23, 42, 0.08)',
                 },
               ]}
             >
@@ -241,9 +240,9 @@ export const LiquidGlassDiscCard: React.FC<LiquidGlassDiscCardProps> = React.mem
                 contentFit="cover"
                 isDark={isDark}
                 priority={isCenter ? 'high' : 'low'}
-                allowDownscaling={!isCenter}
+                allowDownscaling={true}
                 recyclingKey={`art-${track?.videoId || cardVirtualPos}`}
-                transition={0}
+                transition={120}
                 fallbackIconSize={Math.max(24, Math.round(coverSize * 0.22))}
               />
 
@@ -258,28 +257,9 @@ export const LiquidGlassDiscCard: React.FC<LiquidGlassDiscCardProps> = React.mem
             </View>
           </View>
 
-          {/* 2. Centered Optical Liquid Glass Bottom Caption Bar (Portrait only for clean Landscape covers) */}
+          {/* 2. Direct Clean Centered Title & Artist Caption (No pill/bubble box) */}
           {!isLandscape && (
-            <LiquidGlassSurface
-              glassStyle="regular"
-              isDark={isDark}
-              isInteractive
-              borderRadius={18}
-              style={[
-                styles.glassMetaPill,
-                {
-                  marginTop: 10,
-                  paddingVertical: 10,
-                  paddingHorizontal: 16,
-                  borderColor: isDark
-                    ? 'rgba(255, 255, 255, 0.20)'
-                    : 'rgba(255, 255, 255, 0.72)',
-                  backgroundColor: isDark
-                    ? 'rgba(255, 255, 255, 0.08)'
-                    : 'rgba(255, 255, 255, 0.56)',
-                },
-              ]}
-            >
+            <View style={styles.directCaptionWrap}>
               {isCenter ? (
                 <CircularBlurMarquee
                   text={titleStr}
@@ -289,15 +269,17 @@ export const LiquidGlassDiscCard: React.FC<LiquidGlassDiscCardProps> = React.mem
                   writingDirection="auto"
                   style={[
                     styles.cardTitle,
-                    { color: isDark ? '#FFFFFF' : theme.textPrimary },
+                    isDark ? styles.captionShadowDark : styles.captionShadowLight,
+                    { color: isDark ? '#FFFFFF' : '#0F172A' },
                   ]}
                 />
               ) : (
                 <Text
                   style={[
                     styles.cardTitle,
+                    isDark ? styles.captionShadowDark : styles.captionShadowLight,
                     {
-                      color: isDark ? '#FFFFFF' : theme.textPrimary,
+                      color: isDark ? '#FFFFFF' : '#0F172A',
                       textAlign: 'center',
                       width: '100%',
                     },
@@ -312,16 +294,17 @@ export const LiquidGlassDiscCard: React.FC<LiquidGlassDiscCardProps> = React.mem
               <View style={styles.artistRow}>
                 <CardPlayingWaveform
                   trackVideoId={track?.videoId}
-                  color={isDark ? '#FFFFFF' : theme.textPrimary}
+                  color={isDark ? '#FFFFFF' : '#0F172A'}
                   size={12}
                 />
                 <Text
                   style={[
                     styles.cardArtist,
+                    isDark ? styles.captionShadowDark : styles.captionShadowLight,
                     {
                       color: isDark
-                        ? 'rgba(255, 255, 255, 0.74)'
-                        : theme.textSecondary,
+                        ? 'rgba(255, 255, 255, 0.76)'
+                        : 'rgba(15, 23, 42, 0.68)',
                     },
                   ]}
                   numberOfLines={1}
@@ -329,7 +312,7 @@ export const LiquidGlassDiscCard: React.FC<LiquidGlassDiscCardProps> = React.mem
                   {artistStr}
                 </Text>
               </View>
-            </LiquidGlassSurface>
+            </View>
           )}
         </TouchableOpacity>
       </Animated.View>
@@ -378,19 +361,28 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(128, 128, 128, 0.12)',
     borderWidth: StyleSheet.hairlineWidth,
   },
-  glassMetaPill: {
+  directCaptionWrap: {
     width: '100%',
-    borderRadius: 18,
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
+    marginTop: 12,
+    paddingHorizontal: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  captionShadowDark: {
+    textShadowColor: 'rgba(0, 0, 0, 0.45)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
+  },
+  captionShadowLight: {
+    textShadowColor: 'rgba(255, 255, 255, 0.65)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 3,
+  },
   cardTitle: {
-    fontSize: 16,
+    fontSize: 17,
     fontWeight: '700',
     letterSpacing: -0.3,
-    lineHeight: 20,
+    lineHeight: 21,
   },
   cardTitleLandscape: {
     fontSize: 13.5,

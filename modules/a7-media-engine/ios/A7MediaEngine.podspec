@@ -14,7 +14,7 @@ Pod::Spec.new do |s|
   s.swift_version    = '5.9'
   s.source           = { git: 'https://github.com/raouf-djmilo/A7-MUSIC.git' }
   s.static_framework = true
-  s.frameworks       = 'Foundation', 'Security', 'SystemConfiguration', 'CoreFoundation', 'UIKit', 'AVFoundation', 'CoreMedia'
+  s.frameworks       = 'Foundation', 'Security', 'SystemConfiguration', 'CoreFoundation', 'UIKit', 'AVFoundation', 'CoreMedia', 'CoreGraphics', 'CoreVideo', 'Intents'
   s.libraries        = 'resolv', 'c++'
   s.dependency 'ExpoModulesCore'
   s.source_files     = '**/*.{h,m,swift}'

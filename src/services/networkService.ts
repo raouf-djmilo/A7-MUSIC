@@ -1,6 +1,7 @@
+import { AppState } from 'react-native';
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { auth } from '../lib/firebase';
+import { auth, setFirestoreNetworkEnabled } from '../lib/firebase';
 
 // Key for recording whether this device has ever had an authenticated session
 export const HAS_EVER_LOGGED_IN_KEY = '@a7flow_has_ever_logged_in';
@@ -64,8 +65,9 @@ export const useNetworkStore = create<NetworkState>((set, get) => ({
     const prevState = get();
     set(partial);
 
-    // If connectivity state changed from offline -> online
+    // If connectivity state changed, keep Firestore transport synced & notify subscribers
     if (partial.isOnline !== undefined && partial.isOnline !== prevState.isOnline) {
+      setFirestoreNetworkEnabled(partial.isOnline && AppState.currentState === 'active').catch(() => {});
       NetworkEventBus.emit(partial.isOnline);
     }
   },
@@ -99,6 +101,7 @@ export const useNetworkStore = create<NetworkState>((set, get) => ({
       }
 
       // Allow opening & using the app completely offline (Downloads & Library remain accessible)
+      setFirestoreNetworkEnabled(online && AppState.currentState === 'active').catch(() => {});
       set({
         hasCachedSession: hasSession,
         isAuthBlockedDueToNoNetwork: false,
@@ -154,8 +157,9 @@ export function initNetworkMonitor() {
       }
     });
   } else {
-    // Lightweight HTTP health probe for web / fallback environments
+    // Lightweight HTTP health probe for web / fallback environments (paused when backgrounded)
     const checkInterval = setInterval(async () => {
+      if (AppState.currentState !== 'active') return;
       try {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 4000);

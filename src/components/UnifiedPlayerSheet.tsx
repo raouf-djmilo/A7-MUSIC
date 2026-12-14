@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
+  AppState,
   View,
   Text,
   StatusBar,
@@ -42,6 +43,7 @@ import {
   useDynamicOrientationMotion,
 } from '../hooks/useDynamicOrientationMotion';
 import { useAudioStore, Track, getLastUserToggleTimestamp, setLastUserToggleTimestamp } from '../store/useAudioStore';
+import { usePlaybackProgressStore } from '../store/usePlaybackProgressStore';
 import { useTheme } from '../theme/ThemeContext';
 import { useAuth } from '../providers/AuthProvider';
 import {
@@ -69,6 +71,7 @@ import { AppleTimelineScrubber } from '../features/player/components/AppleTimeli
 import { AppleVolumeSlider } from '../features/player/components/AppleVolumeSlider';
 import { MediaModeLiquidSwitch } from '../features/player/components/MediaModeLiquidSwitch';
 import { QueueHistoryInlinePanel } from '../features/player/components/QueueHistoryInlinePanel';
+import { LyricsInlinePanel } from '../features/player/components/LyricsInlinePanel';
 import { FullscreenVideoModal } from '../features/player/components/FullscreenVideoModal';
 import {
   AudioRouteInfo,
@@ -79,6 +82,7 @@ import {
 } from '../services/systemAudioService';
 import { InPlaceFullscreenHud } from '../features/player/components/InPlaceFullscreenHud';
 import { TrackOptionsModal } from '../features/player/components/TrackOptionsModal';
+import { MusicShareStudioModal } from '../features/share/MusicShareStudioModal';
 import { YoutubeAudioEngine } from '../features/player/engines/YoutubeAudioEngine';
 import { ToastManager } from './InAppToast';
 import { playerModalTranslateY, PLAYER_SPRING_CONFIG, DEFAULT_HIDDEN_OFFSET } from '../utils/playerMotion';
@@ -132,8 +136,8 @@ interface MiniProgressBarProps {
 }
 
 const MiniProgressBar: React.FC<MiniProgressBarProps> = React.memo(({ isDark }) => {
-  const positionMillis = useAudioStore((s) => s.positionMillis);
-  const durationMillis = useAudioStore((s) => s.durationMillis);
+  const positionMillis = usePlaybackProgressStore((s) => s.positionMillis);
+  const durationMillis = usePlaybackProgressStore((s) => s.durationMillis);
   const trackDuration = useAudioStore((s) => s.currentTrack?.duration || 180000);
 
   const validDuration = durationMillis > 0 ? durationMillis : trackDuration;
@@ -172,8 +176,8 @@ interface PlayerScrubberProps {
 }
 
 const PlayerScrubber: React.FC<PlayerScrubberProps> = React.memo(({ isDark, themeMuted, accentColor = '#1DB954', onSeek, onScrubbingChange }) => {
-  const positionMillis = useAudioStore((s) => s.positionMillis);
-  const durationMillis = useAudioStore((s) => s.durationMillis);
+  const positionMillis = usePlaybackProgressStore((s) => s.positionMillis);
+  const durationMillis = usePlaybackProgressStore((s) => s.durationMillis);
   const trackDuration = useAudioStore((s) => s.currentTrack?.duration || 180000);
   const seekTo = useAudioStore((s) => s.seekTo);
 
@@ -373,7 +377,6 @@ export const UnifiedPlayerSheet: React.FC = React.memo(() => {
     }
   }, [currentRouteName, isPlayerModalVisible, isVideoFullscreen]);
 
-  const durationMillis = useAudioStore((s) => s.durationMillis);
   const seekTo = useAudioStore((s) => s.seekTo);
 
   const handleScrubberSeek = useCallback(async (millis: number) => {
@@ -394,14 +397,15 @@ export const UnifiedPlayerSheet: React.FC = React.memo(() => {
 
   const seekBackward10 = useCallback(async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const pos = useAudioStore.getState().positionMillis;
+    const pos = usePlaybackProgressStore.getState().positionMillis;
     const target = Math.max(0, pos - 10000);
     await seekTo(target);
   }, [seekTo]);
 
   const seekForward10 = useCallback(async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const { positionMillis: pos, durationMillis: dur, currentTrack: track } = useAudioStore.getState();
+    const { positionMillis: pos, durationMillis: dur } = usePlaybackProgressStore.getState();
+    const track = useAudioStore.getState().currentTrack;
     const validDuration = dur > 0 ? dur : (track?.duration || 180000);
     const target = Math.min(validDuration, pos + 10000);
     await seekTo(target);
@@ -525,7 +529,7 @@ export const UnifiedPlayerSheet: React.FC = React.memo(() => {
       !NativeModules.TrackPlayerModule &&
       nativeAudioService.getCurrentUri() !== localRecord.audioLocalUri
     ) {
-      const posSec = Math.max(0, (latest.positionMillis || 0) / 1000);
+      const posSec = Math.max(0, (usePlaybackProgressStore.getState().positionMillis || 0) / 1000);
       await nativeAudioService
         .swapMediaUri(localRecord.audioLocalUri, posSec, latest.isPlaying, {
           title: trk?.title || 'Track',
@@ -541,7 +545,7 @@ export const UnifiedPlayerSheet: React.FC = React.memo(() => {
       localMode === 'video'
     ) {
       // Online Video-Only track: allow switching to online YouTube stream cleanly for Music
-      const posSec = Math.max(0, Math.floor(latest.positionMillis / 1000));
+      const posSec = Math.max(0, Math.floor(usePlaybackProgressStore.getState().positionMillis / 1000));
       nativeAudioService.stop().catch(() => { });
       await prepareNativeEngineForYouTube();
       if (latest.backgroundAudioEnabled) {
@@ -575,7 +579,7 @@ export const UnifiedPlayerSheet: React.FC = React.memo(() => {
 
     // 1. Offline / Local Video Ready ('video' or 'full'): switch to OfflineVideoStage with zero network request
     if (localRecord?.videoLocalUri && trk) {
-      const posSec = Math.max(0, (latest.positionMillis || 0) / 1000);
+      const posSec = Math.max(0, (usePlaybackProgressStore.getState().positionMillis || 0) / 1000);
       if (latest.activeEngine === 'youtube') {
         getActivePlayerBridge()?.pause?.();
         pauseSilentBackgroundKeepAlive();
@@ -615,7 +619,7 @@ export const UnifiedPlayerSheet: React.FC = React.memo(() => {
       latest.activeEngine === 'native' &&
       !isVideoUnembeddable(trk.videoId)
     ) {
-      const posSec = Math.max(0, Math.floor(latest.positionMillis / 1000));
+      const posSec = Math.max(0, Math.floor(usePlaybackProgressStore.getState().positionMillis / 1000));
       await prepareNativeEngineForYouTube();
       if (latest.backgroundAudioEnabled) {
         startSilentBackgroundKeepAlive().catch(() => { });
@@ -656,9 +660,13 @@ export const UnifiedPlayerSheet: React.FC = React.memo(() => {
     });
   }, [isCompactDockActive]);
 
-  // ── Player Action Menu & In-Place History/Queue Morph State ──
+  // ── Player Action Menu & In-Place History/Queue/Lyrics Morph State ──
   const [trackMenuVisible, setTrackMenuVisible] = useState(false);
-  const [queueExpanded, setQueueExpanded] = useState(false);
+  const [shareStudioVisible, setShareStudioVisible] = useState(false);
+  const [activeInlinePanel, setActiveInlinePanel] = useState<'none' | 'queue' | 'lyrics'>('none');
+  const queueExpanded = activeInlinePanel === 'queue';
+  const lyricsExpanded = activeInlinePanel === 'lyrics';
+  const isOverlayPanelOpen = activeInlinePanel !== 'none';
   const queueMorph = useSharedValue(0);
   const [audioRouteInfo, setAudioRouteInfo] = useState<AudioRouteInfo>({
     portName: 'iPhone Speaker',
@@ -667,12 +675,12 @@ export const UnifiedPlayerSheet: React.FC = React.memo(() => {
   });
 
   useEffect(() => {
-    queueMorph.value = withSpring(queueExpanded ? 1 : 0, {
+    queueMorph.value = withSpring(isOverlayPanelOpen ? 1 : 0, {
       stiffness: 320,
       damping: 28,
       mass: 0.84,
     });
-  }, [queueExpanded, queueMorph]);
+  }, [isOverlayPanelOpen, queueMorph]);
 
   const animatedArtworkStageStyle = useAnimatedStyle(() => ({
     opacity: interpolate(queueMorph.value, [0, 0.7], [1, 0], Extrapolation.CLAMP),
@@ -701,23 +709,28 @@ export const UnifiedPlayerSheet: React.FC = React.memo(() => {
   }));
 
   useEffect(() => {
+    if (!isPlayerModalVisible) return;
     getCurrentAudioRouteAsync().then(setAudioRouteInfo).catch(() => { });
     const unsubscribe = subscribeAudioRouteChange((nextRoute) => {
-      setAudioRouteInfo(nextRoute);
+      if (AppState.currentState === 'active') {
+        setAudioRouteInfo(nextRoute);
+      }
     });
     return unsubscribe;
-  }, []);
+  }, [isPlayerModalVisible]);
 
   const isTrackMenuOpenSV = useSharedValue(false);
   useEffect(() => {
     if (!isPlayerModalVisible) {
       if (trackMenuVisible) setTrackMenuVisible(false);
-      if (queueExpanded) setQueueExpanded(false);
+      if (shareStudioVisible) setShareStudioVisible(false);
+      if (activeInlinePanel !== 'none') setActiveInlinePanel('none');
     }
     isTrackMenuOpenSV.value = trackMenuVisible;
   }, [
     trackMenuVisible,
-    queueExpanded,
+    shareStudioVisible,
+    activeInlinePanel,
     isPlayerModalVisible,
     isTrackMenuOpenSV,
   ]);
@@ -829,7 +842,7 @@ export const UnifiedPlayerSheet: React.FC = React.memo(() => {
         await nativeAudioService
           .swapMediaUri(
             remaining.audioLocalUri,
-            Math.max(0, (curState.positionMillis || 0) / 1000),
+            Math.max(0, (usePlaybackProgressStore.getState().positionMillis || 0) / 1000),
             curState.isPlaying,
             {
               title: curState.currentTrack.title || 'Track',
@@ -1149,15 +1162,11 @@ const playerUi = useMemo(
   [playerVisualDark, fullPlayerPalette?.baseBg]
 );
 
-const handleShare = async () => {
+const handleShare = () => {
   if (!currentTrack) return;
-  try {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    await Share.share({
-      title: currentTrack.title,
-      message: `${currentTrack.title} — ${currentTrack.artist}\nhttps://music.youtube.com/watch?v=${currentTrack.videoId}`,
-    });
-  } catch (e) { }
+  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+  setTrackMenuVisible(false);
+  setShareStudioVisible(true);
 };
 
 const navigateToStackOrTab = useCallback(
@@ -1295,6 +1304,10 @@ const shouldRenderPlayerUi =
 const isLiked = currentTrack ? likedTrackIds.includes(currentTrack.videoId) : false;
 const isSavedInLibrary = currentTrack ? savedLibraryTrackIds.includes(currentTrack.videoId) : false;
 
+const isOfflinePlayback = useAudioStore((s) => s.isOfflinePlayback);
+const hasPendingYoutubeAction = useAudioStore(
+  (s) => s.audioEngineAction?.type === 'play' && !s.audioEngineAction?.isOfflinePlayback
+);
 const useOfflineVideoStage = Boolean(
   currentTrack &&
   (Boolean(currentDownloadedTrack?.videoLocalUri) ||
@@ -1304,33 +1317,42 @@ const useOfflineVideoStage = Boolean(
       Boolean(currentDownloadedTrack?.videoLocalUri) &&
       !currentDownloadedTrack?.audioLocalUri))
 );
+const shouldMountYoutubeWebView = Boolean(
+  currentTrack &&
+  !isOfflinePlayback &&
+  (activeEngine === 'youtube' ||
+    (playerMediaMode === 'video' && !useOfflineVideoStage) ||
+    hasPendingYoutubeAction)
+);
 
 return (
   <GestureHandlerRootView style={StyleSheet.absoluteFill} pointerEvents="box-none">
-    {/* Pre-warmed at app launch (opacity 0.015 behind UI in Cover mode) & synchronized 120fps in Video mode */}
-    <YoutubeAudioEngine
-      isVideoVisible={
-        playerMediaMode === 'video' &&
-        isPlayerModalVisible &&
-        !useOfflineVideoStage &&
-        !queueExpanded
-      }
-      isVideoFullscreen={isVideoFullscreen && !useOfflineVideoStage}
-      stageTop={normalStageTop}
-      stageLeft={normalVideoLeft}
-      stageWidth={cardWidth}
-      stageHeight={cardVideoHeight}
-      fullscreenWidth={fullscreenVideoDims.width}
-      fullscreenHeight={fullscreenVideoDims.height}
-      videoAspectMode={videoAspectMode}
-      sheetTranslateY={fullTranslateY}
-      onVideoPress={handlePlayPausePress}
-      onEnterFullscreen={() => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        setVideoFullscreen(true);
-      }}
-      onSwitchToCover={handleSwitchToCover}
-    />
+    {/* Lazy-mounted WKWebView: only mounts on-demand when YouTube WebView playback or online Video mode is active */}
+    {shouldMountYoutubeWebView && (
+      <YoutubeAudioEngine
+        isVideoVisible={
+          playerMediaMode === 'video' &&
+          isPlayerModalVisible &&
+          !useOfflineVideoStage &&
+          !isOverlayPanelOpen
+        }
+        isVideoFullscreen={isVideoFullscreen && !useOfflineVideoStage}
+        stageTop={normalStageTop}
+        stageLeft={normalVideoLeft}
+        stageWidth={cardWidth}
+        stageHeight={cardVideoHeight}
+        fullscreenWidth={fullscreenVideoDims.width}
+        fullscreenHeight={fullscreenVideoDims.height}
+        videoAspectMode={videoAspectMode}
+        sheetTranslateY={fullTranslateY}
+        onVideoPress={handlePlayPausePress}
+        onEnterFullscreen={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          setVideoFullscreen(true);
+        }}
+        onSwitchToCover={handleSwitchToCover}
+      />
+    )}
 
     {currentTrack && (
       <OfflineVideoStage
@@ -1351,7 +1373,7 @@ return (
         normalStageTop={normalStageTop}
         normalVideoLeft={normalVideoLeft}
         sheetTranslateY={fullTranslateY}
-        isPlayerModalVisible={isPlayerModalVisible && !queueExpanded}
+        isPlayerModalVisible={isPlayerModalVisible && !isOverlayPanelOpen}
         onPressTogglePlay={handlePlayPausePress}
         onEnterFullscreen={() => {
           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -1495,6 +1517,8 @@ return (
                       <MarqueeText
                         text={currentTrack.title || 'Track Title'}
                         isDark={isDark}
+                        isVisible={!isPlayerModalVisible}
+                        isActive={isPlaying}
                         fadePx={16}
                         gapPx={48}
                         style={[styles.miniTitle, { color: isDark ? '#FFFFFF' : theme.textPrimary }]}
@@ -1567,14 +1591,13 @@ return (
               ]}
               pointerEvents={isPlayerModalVisible ? 'auto' : 'none'}
             >
-              {/* ── 1. Apple Music Dominant-Color Reactive Canvas (Fused Cover Diffusion + Gaussian Mesh) ── */}
-              {isPlayerModalVisible && <StatusBar barStyle="light-content" animated />}
+              {/* ── 1. Vivid Apple Music / A7 Flow Cover-Reactive Gradient (Zero blur/SVG -> 0-flicker expand) ── */}
+              {isPlayerModalVisible && <StatusBar barStyle={playerVisualDark ? 'light-content' : 'dark-content'} animated />}
               <AppleReactiveBackdrop
-                variant="collection"
-                imageUri={heroArtworkUrl}
+                variant="player"
+                imageUri={heroArtworkUrl || currentTrack?.thumbnail}
                 fallbackTrack={currentTrack}
                 isDark={playerVisualDark}
-                showArtworkDiffusion
                 onPaletteChange={setFullPlayerPalette}
               />
 
@@ -1664,7 +1687,7 @@ return (
                           { width: cardWidth, height: cardWidth },
                           animatedArtworkStageStyle,
                         ]}
-                        pointerEvents={queueExpanded ? 'none' : 'auto'}
+                        pointerEvents={isOverlayPanelOpen ? 'none' : 'auto'}
                         onLayout={(e: LayoutChangeEvent) => {
                           const { x, y, width } = e.nativeEvent.layout;
                           setMeasuredStage((prev) =>
@@ -1698,13 +1721,13 @@ return (
                         )}
                       </Animated.View>
 
-                      {/* Layer B: Smooth Animated In-Place History & Playing Next List */}
+                      {/* Layer B: Smooth Animated In-Place History/Queue OR Synced Lyrics Panel */}
                       <Animated.View
                         style={[
                           styles.inlineQueueLayer,
                           animatedInlineQueueStyle,
                         ]}
-                        pointerEvents={queueExpanded ? 'auto' : 'none'}
+                        pointerEvents={isOverlayPanelOpen ? 'auto' : 'none'}
                         onTouchStart={() => {
                           isScrubbingTimeline.value = true;
                         }}
@@ -1715,12 +1738,24 @@ return (
                           isScrubbingTimeline.value = false;
                         }}
                       >
-                        <QueueHistoryInlinePanel
-                          isAr={isAr}
-                          isLandscape={isDeviceLandscape}
-                          isDark={playerVisualDark}
-                          onTrackSelected={() => setQueueExpanded(false)}
-                        />
+                        {lyricsExpanded ? (
+                          <LyricsInlinePanel
+                            track={currentTrack}
+                            isActive={lyricsExpanded && isPlayerModalVisible}
+                            isPlaying={isPlaying}
+                            isAr={isAr}
+                            isLandscape={isDeviceLandscape}
+                            isDark={playerVisualDark}
+                            onSeekToMs={handleScrubberSeek}
+                          />
+                        ) : (
+                          <QueueHistoryInlinePanel
+                            isAr={isAr}
+                            isLandscape={isDeviceLandscape}
+                            isDark={playerVisualDark}
+                            onTrackSelected={() => setActiveInlinePanel('none')}
+                          />
+                        )}
                       </Animated.View>
                     </View>
 
@@ -1753,6 +1788,8 @@ return (
                           <MarqueeText
                             text={currentTrack.title || 'Track Title'}
                             isDark={playerVisualDark}
+                            isVisible={isPlayerModalVisible}
+                            isActive={isPlaying}
                             style={[styles.fullTrackTitleApple, { color: playerUi.textPrimary }]}
                             speedPxPerSec={30}
                             pauseStartMs={2000}
@@ -1814,6 +1851,7 @@ return (
                         onSeekCommit={handleScrubberSeek}
                         isDark={playerVisualDark}
                         themeMuted={playerUi.textMuted}
+                        isVisible={isPlayerModalVisible}
                         onScrubbingStateChange={(scrubbing) => {
                           isScrubbingTimeline.value = scrubbing;
                         }}
@@ -1953,19 +1991,43 @@ return (
                       {/* 6. Real Apple Music Volume Control Slider */}
                       <AppleVolumeSlider
                         isDark={playerVisualDark}
+                        isVisible={isPlayerModalVisible}
                         onSlidingStateChange={(sliding) => {
                           isScrubbingTimeline.value = sliding;
                         }}
                       />
 
-                      {/* 7. Bottom Footer Bar: Center Output Route (AirPlay/Bluetooth) + Right Up Next Queue */}
+                      {/* 7. Bottom Footer Bar: Left Lyrics (Apple Music) + Center Output Route + Right Up Next Queue */}
                       <View
                         style={[
                           styles.footerActionsRow,
                           isDeviceLandscape && styles.footerActionsRowLandscape,
                         ]}
                       >
-                        <View style={styles.footerSideSlot} />
+                        <View style={styles.footerSideSlot}>
+                          <TouchableOpacity
+                            activeOpacity={0.75}
+                            onPress={() => {
+                              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                              setActiveInlinePanel((prev) => (prev === 'lyrics' ? 'none' : 'lyrics'));
+                            }}
+                            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+                            accessibilityLabel={isAr ? 'كلمات الأغنية' : 'Lyrics'}
+                            style={[
+                              styles.footerQueueBtn,
+                              lyricsExpanded && [
+                                styles.footerQueueBtnActive,
+                                { backgroundColor: playerUi.queueActiveBg },
+                              ],
+                            ]}
+                          >
+                            <Ionicons
+                              name={lyricsExpanded ? 'chatbubble-ellipses' : 'chatbubble-ellipses-outline'}
+                              size={isDeviceLandscape ? 18 : 20}
+                              color={lyricsExpanded ? playerUi.queueActiveIcon : playerUi.iconSecondary}
+                            />
+                          </TouchableOpacity>
+                        </View>
 
                         <TouchableOpacity
                           activeOpacity={0.75}
@@ -2012,7 +2074,7 @@ return (
                             activeOpacity={0.75}
                             onPress={() => {
                               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
-                              setQueueExpanded((prev) => !prev);
+                              setActiveInlinePanel((prev) => (prev === 'queue' ? 'none' : 'queue'));
                             }}
                             hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
                             style={[
@@ -2077,6 +2139,18 @@ return (
               onDownloadPress={handleDownloadPress}
               onShare={handleShare}
             />
+
+            {/* Lazy-Mounted A7 Share Studio (0 RAM/CPU when closed) */}
+            {shareStudioVisible && currentTrack && (
+              <MusicShareStudioModal
+                visible={shareStudioVisible}
+                onClose={() => setShareStudioVisible(false)}
+                track={currentTrack}
+                artworkSource={heroArtworkSources}
+                coverPalette={fullPlayerPalette}
+                isAr={isAr}
+              />
+            )}
 
             {/* In-Place Fullscreen Video HUD rendered at root stacking context above YoutubeAudioEngine */}
             {isVideoFullscreen && (

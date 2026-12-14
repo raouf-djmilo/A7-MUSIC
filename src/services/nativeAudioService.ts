@@ -1,4 +1,4 @@
-import { NativeModules, Platform } from 'react-native';
+import { AppState, NativeModules, Platform } from 'react-native';
 
 /**
  * Safe accessor for useAudioStore to eliminate circular module dependencies.
@@ -141,7 +141,7 @@ class NativeAudioService {
         player.staysActiveInBackground = bgEnabled;
         player.showNowPlayingNotification = bgEnabled && !NativeModules.TrackPlayerModule;
         player.audioMixingMode = 'doNotMix';
-        player.timeUpdateEventInterval = 0.35;
+        player.timeUpdateEventInterval = AppState.currentState === 'active' ? 0.5 : 0;
         player.volume = getAudioStore()?.getState()?.appVolume ?? 1.0;
 
         if (initialPositionSec > 0) {
@@ -150,8 +150,9 @@ class NativeAudioService {
 
         const subs: any[] = [];
 
-        // Track progress & duration
+        // Track progress & duration (skipped while app is in background to keep JS thread asleep)
         const timeSub = player.addListener('timeUpdate', (event: any) => {
+          if (AppState.currentState !== 'active') return;
           const currentTimeSec = event?.currentTime ?? player.currentTime ?? 0;
           const durationSec = player.duration ?? 0;
           const store = getAudioStore();
@@ -277,6 +278,24 @@ class NativeAudioService {
       if (store) store.setState({ isLoading: false, loadingTrackId: null });
       throw err;
     }
+  }
+
+  /**
+   * 🔋 Suspend/resume native-to-JS timeUpdate events on background transitions
+   */
+  setBackgroundPowerSaving(inBackground: boolean): void {
+    try {
+      if (!this.videoPlayer) return;
+      this.videoPlayer.timeUpdateEventInterval = inBackground ? 0 : 0.5;
+      if (!inBackground) {
+        const cur = this.videoPlayer.currentTime ?? 0;
+        const dur = this.videoPlayer.duration ?? 0;
+        const store = getAudioStore();
+        if (store && dur > 0) {
+          store.getState().updateProgress(Math.round(cur * 1000), Math.round(dur * 1000));
+        }
+      }
+    } catch {}
   }
 
   /**

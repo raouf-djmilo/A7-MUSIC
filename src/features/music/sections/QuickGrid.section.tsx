@@ -74,7 +74,8 @@ export const QuickGridSection: React.FC<QuickGridSectionProps> = memo(
             item.thumbnail,
             item.title,
             item.artist,
-            item.videoId
+            item.videoId,
+            { targetSize: 200 }
           );
 
           return (
@@ -89,6 +90,7 @@ export const QuickGridSection: React.FC<QuickGridSectionProps> = memo(
                 uri={item.thumbnail}
                 style={styles.quickTileImg}
                 borderRadius={0}
+                allowDownscaling={true}
                 recyclingKey={item.videoId}
               />
               <View style={styles.quickTileInfo}>

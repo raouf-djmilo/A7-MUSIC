@@ -1,5 +1,5 @@
-import React, { useEffect, useCallback } from 'react';
-import { View, TouchableOpacity, StyleSheet, LayoutChangeEvent } from 'react-native';
+import React, { useEffect, useCallback, useState } from 'react';
+import { AppState, View, TouchableOpacity, StyleSheet, LayoutChangeEvent } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   useSharedValue,
@@ -32,6 +32,8 @@ const SPRING_CONFIG = {
 export interface AppleVolumeSliderProps {
   onSlidingStateChange?: (sliding: boolean) => void;
   isDark?: boolean;
+  /** Only attach native AVAudioSession volume KVO observer while Full Player is open & active */
+  isVisible?: boolean;
 }
 
 /**
@@ -41,12 +43,20 @@ export interface AppleVolumeSliderProps {
  * - Falls back cleanly on OTA JS-only updates to in-app audio attenuation across TrackPlayer/expo-video/YouTube.
  */
 export const AppleVolumeSlider: React.FC<AppleVolumeSliderProps> = React.memo(
-  ({ onSlidingStateChange, isDark }) => {
+  ({ onSlidingStateChange, isDark, isVisible = true }) => {
     const { isDark: themeIsDark } = useTheme();
     const resolvedIsDark = isDark ?? themeIsDark;
     const appVolume = useAudioStore((s) => s.appVolume);
     const setAppVolume = useAudioStore((s) => s.setAppVolume);
     const syncSystemVolumeFromHardware = useAudioStore((s) => s.syncSystemVolumeFromHardware);
+    const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === 'active');
+
+    useEffect(() => {
+      const sub = AppState.addEventListener('change', (next) => {
+        setIsAppActive(next === 'active');
+      });
+      return () => sub.remove();
+    }, []);
 
     const trackWidth = useSharedValue(0);
     const visualVolume = useSharedValue(appVolume);
@@ -59,7 +69,7 @@ export const AppleVolumeSlider: React.FC<AppleVolumeSliderProps> = React.memo(
     }, [resolvedIsDark, isDarkSV]);
 
     useEffect(() => {
-      if (!isNativeSystemAudioAvailable()) return;
+      if (!isVisible || !isAppActive || !isNativeSystemAudioAvailable()) return;
       getSystemVolumeAsync().then((vol) => {
         if (vol !== null && isDragging.value === 0) {
           syncSystemVolumeFromHardware(vol);
@@ -71,7 +81,7 @@ export const AppleVolumeSlider: React.FC<AppleVolumeSliderProps> = React.memo(
         }
       });
       return unsubscribe;
-    }, [isDragging, syncSystemVolumeFromHardware]);
+    }, [isVisible, isAppActive, isDragging, syncSystemVolumeFromHardware]);
 
     useEffect(() => {
       if (isDragging.value === 0) {
@@ -98,7 +108,7 @@ export const AppleVolumeSlider: React.FC<AppleVolumeSliderProps> = React.memo(
     );
 
     const triggerLightHaptic = useCallback(() => {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
     }, []);
 
     const volumeGesture = Gesture.Pan()
@@ -179,7 +189,7 @@ export const AppleVolumeSlider: React.FC<AppleVolumeSliderProps> = React.memo(
           activeOpacity={0.7}
           hitSlop={{ top: 12, bottom: 12, left: 12, right: 8 }}
           onPress={() => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
             setAppVolume(appVolume > 0.02 ? 0 : 0.65);
           }}
           style={styles.iconBtn}
@@ -203,7 +213,7 @@ export const AppleVolumeSlider: React.FC<AppleVolumeSliderProps> = React.memo(
           activeOpacity={0.7}
           hitSlop={{ top: 12, bottom: 12, left: 8, right: 12 }}
           onPress={() => {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
             setAppVolume(1.0);
           }}
           style={styles.iconBtn}

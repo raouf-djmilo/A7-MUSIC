@@ -5,7 +5,6 @@ import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Circle } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../../../theme/ThemeContext';
-import { getTrackAtmosphericTint } from '../../../services/atmosphericColorEngine';
 import {
   fetchSmartArtworkRecoveryAsync,
   sanitizeArtworkUrl,
@@ -68,8 +67,8 @@ export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
     contentFit = 'cover',
     isDark: isDarkProp,
     priority = 'high',
-    allowDownscaling = false,
-    transition = 110,
+    allowDownscaling = true,
+    transition = 120,
     fallbackIcon = 'musical-note',
     fallbackIconSize = 22,
   }) => {
@@ -128,27 +127,31 @@ export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
     const currentUri = urls[tierIndex] || null;
     const isExhausted = !currentUri || hasError;
 
-    // Trigger smart catalog recovery automatically if URL was empty or all initial tiers failed
+    // Trigger smart catalog recovery after a 220ms settle debounce if URL was empty or all initial tiers failed
     useEffect(() => {
       if (!isExhausted || recoveredUri) return;
       if (!title && !artist && !videoId) return;
 
       let active = true;
-      fetchSmartArtworkRecoveryAsync({
-        title,
-        artist,
-        videoId,
-        mediaType,
-      })
-        .then((found) => {
-          if (active && found) {
-            setRecoveredUri(found);
-          }
+      const timer = setTimeout(() => {
+        if (!active) return;
+        fetchSmartArtworkRecoveryAsync({
+          title,
+          artist,
+          videoId,
+          mediaType,
         })
-        .catch(() => {});
+          .then((found) => {
+            if (active && found) {
+              setRecoveredUri(found);
+            }
+          })
+          .catch(() => {});
+      }, 220);
 
       return () => {
         active = false;
+        clearTimeout(timer);
       };
     }, [isExhausted, recoveredUri, title, artist, videoId, mediaType]);
 
@@ -160,20 +163,10 @@ export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
       }
     };
 
-    const smartTint = useMemo(
-      () =>
-        getTrackAtmosphericTint(
-          {
-            videoId: videoId || recyclingKey || title || 'track',
-            title: title || '',
-            artist: artist || '',
-            thumbnail: uri || '',
-            duration: 0,
-          },
-          true
-        ),
-      [videoId, recyclingKey, title, artist, uri]
-    );
+    const neutralPlaceholderBg = isDark ? '#151821' : '#EBEEF4';
+    const neutralFallbackGradient: [string, string] = isDark
+      ? ['#1E2230', '#12141C']
+      : ['#E6EAF2', '#D9DFEC'];
 
     const monogram = useMemo(() => getCoverMonogram(title, artist), [title, artist]);
 
@@ -183,7 +176,7 @@ export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
           styles.container,
           {
             borderRadius,
-            backgroundColor: smartTint.mid || (isDark ? '#141822' : '#E2E8F0'),
+            backgroundColor: neutralPlaceholderBg,
           },
           style,
         ]}
@@ -191,8 +184,7 @@ export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
         {isExhausted ? (
           <View style={StyleSheet.absoluteFill}>
             <LinearGradient
-              colors={[smartTint.accent, smartTint.top, smartTint.bottom]}
-              locations={[0, 0.48, 1]}
+              colors={neutralFallbackGradient}
               start={{ x: 0.1, y: 0 }}
               end={{ x: 0.9, y: 1 }}
               style={StyleSheet.absoluteFill}
@@ -207,7 +199,7 @@ export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
                 cx={50}
                 cy={50}
                 r={36}
-                stroke="rgba(255,255,255,0.16)"
+                stroke={isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.10)'}
                 strokeWidth={1.5}
                 fill="none"
               />
@@ -215,9 +207,9 @@ export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
                 cx={50}
                 cy={50}
                 r={22}
-                stroke="rgba(255,255,255,0.22)"
+                stroke={isDark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.14)'}
                 strokeWidth={1.2}
-                fill="rgba(0,0,0,0.14)"
+                fill={isDark ? 'rgba(0,0,0,0.18)' : 'rgba(255,255,255,0.35)'}
               />
             </Svg>
             <View style={styles.smartFallbackCenter} pointerEvents="none">
@@ -225,7 +217,10 @@ export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
                 <Text
                   style={[
                     styles.smartMonogram,
-                    { fontSize: Math.max(13, Math.round(fallbackIconSize * 0.86)) },
+                    {
+                      fontSize: Math.max(13, Math.round(fallbackIconSize * 0.86)),
+                      color: isDark ? 'rgba(255,255,255,0.88)' : 'rgba(15,23,42,0.78)',
+                    },
                   ]}
                   numberOfLines={1}
                 >
@@ -235,7 +230,7 @@ export const CachedArtwork: React.FC<CachedArtworkProps> = memo(
                 <Ionicons
                   name={fallbackIcon}
                   size={fallbackIconSize}
-                  color="rgba(255,255,255,0.88)"
+                  color={isDark ? 'rgba(255,255,255,0.78)' : 'rgba(15,23,42,0.62)'}
                 />
               )}
             </View>
