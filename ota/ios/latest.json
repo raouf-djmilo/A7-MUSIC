@@ -2,17 +2,17 @@
   "platform": "ios",
   "latestNativeVersion": "1.6.5",
   "runtimeVersion": "1.6.5",
-  "otaVersion": "1.6.5-ota.d5ebb34",
-  "updateId": "f00ff449-6067-4479-8b5a-a078d1b9c438",
-  "publishedAt": "2026-12-08T02:36:20.615Z",
-  "title": "تصميم دائري كامل لأيقونة الحساب في جميع الشاشات",
+  "otaVersion": "1.6.5-ota.c5601a0",
+  "updateId": "0aa65f78-6c0d-425b-bc1d-cd9d6a093e15",
+  "publishedAt": "2026-12-14T03:19:40.935Z",
+  "title": "استوديو المشاركة 4K وتقطيع الفيديو HD ومعالجة حرارة الآيفون",
   "highlights": [
-    "تصميم دائري مصقول لأيقونة الحساب (Avatar) في جميع الشاشات الرئيسية",
-    "خلفيات تفاعلية بأسلوب Apple Music مستخلصة من ألوان الغلاف في الوضعين النهاري والليلي",
-    "تفاعل كامل لشاشة مشغّل الموسيقى مع Light Mode وDark Mode بسلاسة وتباين عالٍ",
-    "تحسين إشعارات التحديث وشريط التنبيهات لتظهر برسائل واضحة دون تكرار عشوائي"
+    "استوديو مشاركة احترافي 4K للأغاني والكلمات ومقاطع الفيديو (9:16 و4:5 و1:1 و16:9) مع حفظ ومشاركة HD مباشرة",
+    "شريط تقطيع فيديو متطور بمعيار CapCut مع التكبير (1× / 2× / 4×) والضبط بالثانية ومعاينة فورية",
+    "محرك ألوان حقيقي مستخلص من الغلاف لخلفية المشغّل وبطاقات المشاركة مع نظام كلمات أذكى",
+    "معالجة جذرية لحرارة الآيفون واستنزاف البطارية في الوضع الأوفلاين وتحسين سلاسة القوائم والذاكرة"
   ],
-  "bundleSizeBytes": 8285172,
+  "bundleSizeBytes": 8748769,
   "manifestUrl": "https://raouf-djmilo.github.io/A7-MUSIC/ota/ios/1.6.5/manifest.json",
   "ipaUrl": "https://github.com/raouf-djmilo/A7-MUSIC/releases/latest/download/A7-MUSIC.ipa",
   "releasesPageUrl": "https://github.com/raouf-djmilo/A7-MUSIC/releases"

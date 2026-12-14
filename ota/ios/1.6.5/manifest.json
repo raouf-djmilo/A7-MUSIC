@@ -1,13 +1,13 @@
 {
-  "id": "f00ff449-6067-4479-8b5a-a078d1b9c438",
-  "createdAt": "2026-12-08T02:36:20.615Z",
+  "id": "0aa65f78-6c0d-425b-bc1d-cd9d6a093e15",
+  "createdAt": "2026-12-14T03:19:40.935Z",
   "runtimeVersion": "1.6.5",
   "launchAsset": {
-    "hash": "QFan8Qhv7LFFhBx10DEoVuoWZQP_aC7E-HnggYkURnA",
-    "key": "f0635799ea6b69a301e2b6b2a384b8e3",
+    "hash": "CbcAphCIR423k6juKe0_mXTR2JqZsM1ojWDY3tEaBjs",
+    "key": "414107eeea2992cab236c9cf4f05440f",
     "contentType": "application/javascript",
     "fileExtension": ".bundle",
-    "url": "./_expo/static/js/ios/index-06db4cfa9e662463ee3c45d4f3926a00.hbc"
+    "url": "./_expo/static/js/ios/index-9e82bb40f2d6f99264adb0c3bc5311c3.hbc"
   },
   "assets": [
     {
@@ -261,6 +261,20 @@
       "contentType": "image/png",
       "fileExtension": ".png",
       "url": "./assets/c06b461f852817f98e2de0f5a0f772a0"
+    },
+    {
+      "hash": "W_IeC3CCqQwr9hKEUYP-Y7ZAXdloFte-7e0EQHokAts",
+      "key": "fd7f33a6fb97197cf4c15c5f5782fcb5",
+      "contentType": "image/png",
+      "fileExtension": ".png",
+      "url": "./assets/fd7f33a6fb97197cf4c15c5f5782fcb5"
+    },
+    {
+      "hash": "3aPfP21ZKC3XqCYFkUBLQnfCSqYs8wKNCBRHN0zLkNw",
+      "key": "c1c055fe6773b49acf16feb1ef702c04",
+      "contentType": "image/png",
+      "fileExtension": ".png",
+      "url": "./assets/c1c055fe6773b49acf16feb1ef702c04"
     }
   ],
   "metadata": {},
@@ -334,6 +348,7 @@
         "favicon": "./assets/favicon.png"
       },
       "plugins": [
+        "./plugins/withShareExtension.js",
         "expo-video",
         [
           "expo-image-picker",
@@ -393,19 +408,19 @@
       ]
     },
     "a7Update": {
-      "otaVersion": "1.6.5-ota.d5ebb34",
+      "otaVersion": "1.6.5-ota.c5601a0",
       "appVersion": "1.6.5",
       "runtimeVersion": "1.6.5",
-      "commitSha": "d5ebb34",
-      "title": "تصميم دائري كامل لأيقونة الحساب في جميع الشاشات",
+      "commitSha": "c5601a0",
+      "title": "استوديو المشاركة 4K وتقطيع الفيديو HD ومعالجة حرارة الآيفون",
       "highlights": [
-        "تصميم دائري مصقول لأيقونة الحساب (Avatar) في جميع الشاشات الرئيسية",
-        "خلفيات تفاعلية بأسلوب Apple Music مستخلصة من ألوان الغلاف في الوضعين النهاري والليلي",
-        "تفاعل كامل لشاشة مشغّل الموسيقى مع Light Mode وDark Mode بسلاسة وتباين عالٍ",
-        "تحسين إشعارات التحديث وشريط التنبيهات لتظهر برسائل واضحة دون تكرار عشوائي"
+        "استوديو مشاركة احترافي 4K للأغاني والكلمات ومقاطع الفيديو (9:16 و4:5 و1:1 و16:9) مع حفظ ومشاركة HD مباشرة",
+        "شريط تقطيع فيديو متطور بمعيار CapCut مع التكبير (1× / 2× / 4×) والضبط بالثانية ومعاينة فورية",
+        "محرك ألوان حقيقي مستخلص من الغلاف لخلفية المشغّل وبطاقات المشاركة مع نظام كلمات أذكى",
+        "معالجة جذرية لحرارة الآيفون واستنزاف البطارية في الوضع الأوفلاين وتحسين سلاسة القوائم والذاكرة"
       ],
-      "publishedAt": "2026-12-08T02:36:20.615Z",
-      "bundleSizeBytes": 8285172
+      "publishedAt": "2026-12-14T03:19:40.935Z",
+      "bundleSizeBytes": 8748769
     }
   }
 }
