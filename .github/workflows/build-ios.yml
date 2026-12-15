@@ -163,9 +163,12 @@ jobs:
 
       - name: Test & Build Rust A7MediaCore XCFramework
         run: |
-          cargo test --manifest-path native/a7-media-core/Cargo.toml
-          chmod +x native/a7-media-core/scripts/build-ios.sh
-          bash native/a7-media-core/scripts/build-ios.sh
+          set -o pipefail
+          (
+            cargo test --manifest-path native/a7-media-core/Cargo.toml
+            chmod +x native/a7-media-core/scripts/build-ios.sh
+            bash native/a7-media-core/scripts/build-ios.sh
+          ) 2>&1 | tee rust-build.log
 
       - name: Expo Prebuild iOS
         run: npx expo prebuild --platform ios --clean --no-install
@@ -263,6 +266,7 @@ jobs:
         with:
           name: xcodebuild-log
           path: |
+            rust-build.log
             ios/xcodebuild.log
             node_modules/expo-modules-jsi/apple/prebuild_jsi.log
           if-no-files-found: ignore
@@ -290,10 +294,12 @@ jobs:
         if: failure() && startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: ios/xcodebuild.log
+          files: |
+            rust-build.log
+            ios/xcodebuild.log
           name: "Build Failure Log - ${{ github.ref_name }}"
           body: |
-            iOS build failed. See attached xcodebuild.log for details.
+            iOS build failed. See attached rust-build.log / xcodebuild.log for details.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
