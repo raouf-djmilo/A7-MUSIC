@@ -828,7 +828,7 @@ impl DownloadEngine {
         }
 
         writer.flush().await?;
-        let mut inner = writer.into_inner();
+        let inner = writer.into_inner();
         inner.sync_data().await?;
         Ok(())
     }

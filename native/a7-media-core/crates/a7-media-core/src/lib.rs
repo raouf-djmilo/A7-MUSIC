@@ -95,7 +95,7 @@ impl A7MediaEngine {
             client.clone(),
             handle.clone(),
         ));
-        let proxy = Arc::new(LocalStreamProxy::start(&handle, client)?);
+        let proxy = Arc::new(LocalStreamProxy::start(&handle, client.clone())?);
 
         Ok(Arc::new(Self {
             runtime,
