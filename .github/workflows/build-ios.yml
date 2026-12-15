@@ -4,14 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'macOS Runner (macos-15 is Apple Silicon ARM64 — 3x faster with prebuilt bottles)'
+        description: 'macOS Runner (macos-15-intel starts in seconds; macos-15 is Apple Silicon ARM64)'
         required: false
-        default: 'macos-15'
+        default: 'macos-15-intel'
         type: choice
         options:
+          - 'macos-15-intel'
           - 'macos-15'
           - 'macos-latest'
-          - 'macos-15-intel'
   push:
     tags:
       - 'v*'
@@ -34,7 +34,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 90
 
     steps:
