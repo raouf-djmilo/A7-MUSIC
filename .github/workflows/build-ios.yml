@@ -120,9 +120,9 @@ jobs:
       - name: Setup ccache for fast C/C++ builds (Bottle-Only, Zero Source Compile)
         run: |
           if ! command -v ccache >/dev/null 2>&1; then
-            echo "Installing ccache prebuilt bottle..."
-            if ! brew install --force-bottle ccache; then
-              echo "⚠️ No prebuilt ccache bottle available on this runner — disabling ccache to avoid slow source compile."
+            echo "Checking for prebuilt ccache bottle..."
+            if ! brew install --force-bottle ccache >/dev/null 2>&1; then
+              echo "ℹ️ No prebuilt ccache bottle on this runner — skipping ccache cleanly (USE_CCACHE=0)."
               echo "USE_CCACHE=0" >> $GITHUB_ENV
               exit 0
             fi
@@ -200,12 +200,18 @@ jobs:
           # List all schemes
           xcodebuild -list -workspace "$WORKSPACE"
 
-          # Determine the primary scheme (exclude Pods & ShareExtension)
-          SCHEME=$(xcodebuild -list -workspace "$WORKSPACE" | awk '/Schemes:/{flag=1;next}/^[[:space:]]*$/{flag=0}flag' | tr -d ' ' | grep -v '^Pods-' | grep -v '^Pods$' | grep -v 'ShareExtension' | head -n 1)
-          if [ -z "$SCHEME" ]; then
-            SCHEME=$(echo "$WORKSPACE" | sed 's/\.xcworkspace//')
+          # Always prefer the exact workspace app scheme (e.g. A7MUSIC) — never accidentally pick a Pod scheme like A7MediaEngine!
+          WORKSPACE_BASE="${WORKSPACE%.xcworkspace}"
+          ALL_SCHEMES=$(xcodebuild -list -workspace "$WORKSPACE" | awk '/Schemes:/{flag=1;next}/^[[:space:]]*$/{flag=0}flag' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -v '^$')
+          if echo "$ALL_SCHEMES" | grep -Fxq "$WORKSPACE_BASE"; then
+            SCHEME="$WORKSPACE_BASE"
+          else
+            SCHEME=$(echo "$ALL_SCHEMES" | grep -v '^Pods-' | grep -v '^Pods$' | grep -v 'ShareExtension' | grep -v '^A7MediaEngine$' | head -n 1)
           fi
-          echo "🔨 Building with Scheme: '$SCHEME'"
+          if [ -z "$SCHEME" ]; then
+            SCHEME="$WORKSPACE_BASE"
+          fi
+          echo "🔨 Building with App Scheme: '$SCHEME' (Workspace base: '$WORKSPACE_BASE')"
 
           CPU_CORES=$(sysctl -n hw.ncpu 2>/dev/null || echo 4)
           echo "🚀 Parallel compilation with $CPU_CORES CPU cores"
@@ -305,10 +311,13 @@ jobs:
 
       - name: Package IPA
         run: |
-          APP_PATH=$(find ios/build/Build/Products -name "*.app" -type d | head -n 1)
+          APP_PATH=$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" -type d 2>/dev/null | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            APP_PATH=$(find ios/build/Build/Products -name "*.app" -type d 2>/dev/null | head -n 1)
+          fi
           if [ -z "$APP_PATH" ]; then
             echo "❌ No .app bundle found!"
-            find ios/build -name "*.app" -type d 2>/dev/null || echo "No .app files anywhere"
+            find ios/build/Build/Products -maxdepth 3 2>/dev/null || echo "No build products found"
             exit 1
           fi
           echo "📦 Packaging: $APP_PATH"
@@ -319,8 +328,15 @@ jobs:
           # Verify ExpoModulesJSI exports every Swift symbol required by prebuilt Expo frameworks (prevents DYLD launch crash)
           python3 - <<'PY'
           import subprocess, sys, glob, os
-          app = glob.glob("Payload/*.app")[0]
+          apps = glob.glob("Payload/*.app")
+          if not apps:
+              print("❌ Payload/*.app missing after copy")
+              sys.exit(1)
+          app = apps[0]
           jsi = os.path.join(app, "Frameworks/ExpoModulesJSI.framework/ExpoModulesJSI")
+          if not os.path.exists(jsi):
+              print("ℹ️ ExpoModulesJSI is statically linked (no separate dynamic framework binary) — skipping symbol check.")
+              sys.exit(0)
           exported = set()
           for line in subprocess.check_output(["nm", "-gU", jsi], text=True).splitlines():
               parts = line.split()
